@@ -204,14 +204,31 @@
                     <span>月</span>
                 </div>
                 <p class="text-[10px] text-amber-900/70 mb-3">ファイルを選ぶ前に設定してください。「自動判定」はファイル内の日付から推定します。選んだ年月は、今回取り込むすべてのファイルに付きます。</p>
-                <label for="excelFileInput" class="import-btn">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 inline-block mr-1 -mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                    </svg>
-                    Excelファイルを選択 (.xls / .xlsx)
-                </label>
-                <input type="file" id="excelFileInput" accept=".xls, .xlsx" multiple>
+                <div id="importDropZone" class="border-2 border-dashed border-amber-400 rounded-lg p-3 bg-white/70">
+                    <p class="text-xs font-bold text-amber-950">Excelファイル（何十個でも）やフォルダを、ここにドラッグ＆ドロップ</p>
+                    <p class="text-[10px] text-amber-900/70 mt-0.5 mb-2">またはボタンから選択。保存の前に確認画面が開くので、内容を見てから取り込めます。確認画面でファイルを追加することもできます。</p>
+                    <div class="flex flex-wrap justify-center gap-2">
+                        <label for="excelFileInput" class="import-btn">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 inline-block mr-1 -mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                            </svg>
+                            ファイルを選択（複数可）
+                        </label>
+                        <label for="excelFolderInput" class="import-btn" style="background-color:#0f766e">📁 フォルダを選択</label>
+                    </div>
+                    <input type="file" id="excelFileInput" accept=".xls,.xlsx,.xlsm" multiple>
+                    <input type="file" id="excelFolderInput" webkitdirectory multiple>
+                </div>
+                <div id="importProgressWrap" class="hidden mt-2 text-left">
+                    <div class="flex items-center justify-between gap-2 text-[11px] text-amber-950 mb-1">
+                        <span id="importProgressLabel" class="font-bold break-all"></span>
+                        <button id="importCancelBtn" type="button" class="shrink-0 bg-white hover:bg-red-50 border border-red-400 text-red-700 font-bold rounded px-2 py-0.5">中止</button>
+                    </div>
+                    <div class="h-2.5 bg-amber-100 rounded overflow-hidden border border-amber-300"><div id="importProgressBar" class="h-full bg-emerald-600" style="width:0%"></div></div>
+                    <p class="text-[10px] text-amber-900/70 mt-1">保存中は、このページを閉じたり再読み込みしたりしないでください。</p>
+                </div>
                 <div id="importStatus" class="text-xs mt-2 font-bold text-emerald-700 hidden"></div>
+                <div id="importReport" class="hidden mt-2 text-[11px] text-left"></div>
 
                 <div class="mt-4 pt-3 border-t border-amber-300/50">
                     <h4 class="text-xs font-bold text-amber-950 mb-1.5 font-karuta">🗑 取り込み済みファイルの検索・削除</h4>
@@ -284,7 +301,7 @@
                     <label class="flex items-center gap-1.5 font-bold text-stone-600 cursor-pointer">
                         <input type="checkbox" id="groupToggle"> 大会ごとにまとめる
                     </label>
-                    <span class="text-[10px] text-stone-400 w-full">※ 優勝・入賞は、順位が記録されている大会だけが対象です。</span>
+                    <span class="text-[10px] text-stone-400 w-full">※ 優勝・入賞は、順位が記録されている大会が対象です（記録がない大会は、勝ち数から優勝・準優勝・3位を推定したものを含みます）。</span>
                 </div>
             </div>
 
@@ -380,10 +397,12 @@
 
     <!-- 取り込み前の確認画面（管理者） -->
     <div id="importPreviewModal" class="modal-overlay hidden" style="z-index:55">
-        <div class="modal-content relative" style="max-width:44rem;width:96%">
+        <div class="modal-content relative" style="max-width:46rem;width:96%">
             <h3 class="text-lg font-bold text-emerald-950 font-karuta">取り込み内容の確認</h3>
             <p class="text-xs text-stone-600 mt-1">保存する前に内容を確認してください。大会名や開催年月は、ここで直せます。</p>
-            <div id="importPreviewBody" class="space-y-3 mt-3"></div>
+            <div id="importPreviewTools" class="sticky top-0 z-10 bg-white pt-2 pb-2 mt-2 border-b border-stone-200"></div>
+            <div id="importPreviewBody" class="space-y-2 mt-3"></div>
+            <input type="file" id="importPreviewAddInput" accept=".xls,.xlsx,.xlsm" multiple>
             <div class="mt-4 flex justify-end gap-2 sticky bottom-0 bg-white pt-2">
                 <button id="importPreviewCancel" type="button" class="bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold py-2 px-4 rounded-lg text-sm">キャンセル</button>
                 <button id="importPreviewOk" type="button" class="bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold py-2 px-4 rounded-lg text-sm">この内容で保存</button>
@@ -708,7 +727,7 @@
                 const cls = r.playerClass || '不明';
                 byClass[cls] = (byClass[cls] || 0) + 1;
                 if (r.society) societies.add(r.society);
-                const p = rankPlace(r.rank);
+                const p = placeOf(r);
                 if (p === 1) titles++; else if (p === 2) runnerUps++; else if (p === 3) thirds++;
             });
             const total = wins + losses;
@@ -743,6 +762,53 @@
             return { wins, losses, total: wins + losses };
         }
 
+        // ===== 順位（記録／推定）と、級ごとの成績 =====
+        // 記録された順位を優先し、なければ勝ち数から推定した順位（rankEst）を使う
+        function placeOf(rec) {
+            const p = rankPlace(rec.rank);
+            return p !== null ? p : rankPlace(rec.rankEst);
+        }
+        // 表示用の順位（例：「優勝」「3位」「3位（推定）」）。順位がなければ ''
+        function rankLabel(rec) {
+            const p = placeOf(rec);
+            if (p === null || p > 4) return '';
+            const base = p === 1 ? '優勝' : p === 2 ? '準優勝' : `${p}位`;
+            return (!rec.rank && rec.rankEst) ? `${base}（推定）` : base;
+        }
+        // 順位の記録がない大会（シート×級）について、勝ち数から「優勝・準優勝・3位（準決勝敗退）」を推定する
+        // 勝ち抜き形式で、最大勝ち数 M のとき：優勝=M勝0敗、準優勝=(M-1)勝1敗、3位=(M-2)勝1敗。4位（準々決勝敗退）は大会によって扱いが違うので推定しない。
+        function inferSheetRanks(records) {
+            const list = records.filter(r => decisiveMatches(r).length > 0);
+            if (list.length === 0 || list.some(r => r.rank)) return 0;   // 順位の記録があるときは、記録を優先
+            const M = Math.max(...list.map(r => winLossCounts(r).w));
+            if (M < 3) return 0;
+            let n = 0;
+            list.forEach(r => {
+                if (!isKnockoutRecord(r)) return;
+                const c = winLossCounts(r);
+                const est = (c.w === M && c.l === 0) ? '優勝' : (c.w === M - 1 && c.l === 1) ? '準優勝' : (c.w === M - 2 && c.l === 1) ? '3位' : '';
+                if (est) { r.rankEst = est; n++; }
+            });
+            return n;
+        }
+        // 級ごとの成績（出場数・優勝・準優勝・3位・4位・平均勝ち数）。上の級から並べる
+        function summarizeByClass(records) {
+            const map = new Map();
+            records.forEach(r => {
+                const cls = r.playerClass || '不明';
+                const e = map.get(cls) || { cls, entries: 0, titles: 0, runnerUps: 0, thirds: 0, fourths: 0, wins: 0, maxWins: 0, estimated: 0 };
+                const c = winLossCounts(r);
+                e.entries++; e.wins += c.w; e.maxWins = Math.max(e.maxWins, c.w);
+                const p = placeOf(r);
+                if (p === 1) e.titles++; else if (p === 2) e.runnerUps++; else if (p === 3) e.thirds++; else if (p === 4) e.fourths++;
+                if (p !== null && p <= 4 && !r.rank && r.rankEst) e.estimated++;
+                map.set(cls, e);
+            });
+            return Array.from(map.values())
+                .map(e => ({ ...e, avgWins: e.entries ? e.wins / e.entries : 0 }))
+                .sort((a, b) => (CLASS_LEVEL[b.cls] || 0) - (CLASS_LEVEL[a.cls] || 0));
+        }
+
         // ===== 絞り込み（年・大会・成績） =====
         function applyResultFilters(records, f) {
             return records.filter(r => {
@@ -751,7 +817,7 @@
                 if (f.tournament && r.tournamentName !== f.tournament) return false;
                 if (f.perf) {
                     const c = winLossCounts(r);
-                    const p = rankPlace(r.rank);
+                    const p = placeOf(r);
                     if (f.perf === 'champion' && p !== 1) return false;
                     if (f.perf === 'podium' && !(p !== null && p <= 3)) return false;
                     if (f.perf === 'unbeaten' && !(c.l === 0 && c.w > 0)) return false;
@@ -939,10 +1005,7 @@
             }
 
             // --- 実績（順位の記録・最も勝ち進んだ大会） ---
-            const honors = [];
-            if (sum.titles) honors.push(`優勝${sum.titles}回`);
-            if (sum.runnerUps) honors.push(`準優勝${sum.runnerUps}回`);
-            if (sum.thirds) honors.push(`3位${sum.thirds}回`);
+            const byCls = summarizeByClass(recs).filter(e => e.titles || e.runnerUps || e.thirds);   // 上の級から
             let best = null;
             played.forEach(r => {
                 const c = winLossCounts(r);
@@ -950,7 +1013,10 @@
                 if (!best || v > best.v) best = { r, c, v };
             });
             const honorParts = [];
-            if (honors.length) honorParts.push(`入賞歴は${honors.join('・')}`);
+            if (byCls.length) {
+                honorParts.push('入賞歴は' + byCls.map(e => `${e.cls}で` + [e.titles ? `優勝${e.titles}回` : '', e.runnerUps ? `準優勝${e.runnerUps}回` : '', e.thirds ? `3位${e.thirds}回` : ''].filter(Boolean).join('・')).join('、'));
+                if (byCls.some(e => e.estimated > 0)) out.caveats.push('順位の一部は、勝ち数からの推定です。');
+            }
             if (best && best.c.w >= 1 && recs.length >= 2) honorParts.push(`最も勝ち進んだのは${best.r.tournamentName}（${best.r.date || '時期不明'}・${best.r.playerClass}）の${best.c.w}勝`);
             if (honorParts.length) out.lines.push({ tag: '実績', text: honorParts.join('。') + '。' });
 
@@ -1500,46 +1566,175 @@
             return Array.from(m.entries()).map(([d, cls]) => `${d}（${Array.from(cls).sort().join('・')}級）`).join('、');
         }
 
-        // 取り込み前の確認画面。「保存」で true、「キャンセル」で false を返す
-        function showImportPreview(staged) {
+        // ===== まとめて取り込む：ファイルの絞り込み・重複チェック・ドロップ処理 =====
+        const IMPORT_WRITE_WARN = 12000;     // 無料枠（1日あたり約2万件）に対して、注意を出す書き込み件数
+        const IMPORT_WRITE_DANGER = 18000;   // 上限を超えるおそれがあるとして、強く警告する件数
+        const IMPORT_WRITE_BUDGET = 15000;   // 「枠に収めて選ぶ」の目安
+
+        // Excel以外・Excelの一時ファイル（~$）・同じファイルの重複を除き、名前順（数字は数として）に並べる
+        function filterExcelFiles(list) {
+            const seen = new Set();
+            const files = [];
+            let skipped = 0, dup = 0;
+            Array.from(list || []).forEach(f => {
+                const n = (f && f.name) || '';
+                if (!/\.(xlsx|xlsm|xls)$/i.test(n) || n.startsWith('~$')) { skipped++; return; }
+                const k = `${n}|${f.size}|${f.lastModified}`;
+                if (seen.has(k)) { dup++; return; }
+                seen.add(k);
+                files.push(f);
+            });
+            files.sort((a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true }));
+            return { files, skipped, dup };
+        }
+
+        // 同じファイル名（＝同じ大会の別コピー）が複数あるときは、新しいものだけを残して、古い方は外す
+        function markDuplicateSources(staged) {
+            const byName = new Map();
+            staged.forEach(it => {
+                const k = it.records[0].sourceFile;
+                let a = byName.get(k);
+                if (!a) byName.set(k, a = []);
+                a.push(it);
+            });
+            let n = 0;
+            byName.forEach(list => {
+                if (list.length < 2) return;
+                list.slice().sort((a, b) => (b.file.lastModified || 0) - (a.file.lastModified || 0)).forEach((it, i) => {
+                    it.dupName = true;
+                    if (i > 0) { it.include = false; it.dupSkipped = true; n++; }
+                });
+            });
+            return n;
+        }
+
+        // ドラッグ＆ドロップされたファイル／フォルダ（中のフォルダも含めて）を集める
+        async function collectDroppedFiles(dt) {
+            // ドロップ直後にしか取れない情報は、最初に同期的に集めておく
+            const fallback = Array.from(dt.files || []);
+            const entries = Array.from(dt.items || []).map(it => (it && it.webkitGetAsEntry) ? it.webkitGetAsEntry() : null);
+            const out = [];
+            if (entries.length > 0 && entries.every(e => e)) {
+                const walk = async (entry) => {
+                    if (entry.isFile) {
+                        await new Promise(res => entry.file(f => { out.push(f); res(); }, () => res()));
+                    } else if (entry.isDirectory) {
+                        const reader = entry.createReader();
+                        let batch;
+                        do {
+                            batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+                            for (const e of batch) await walk(e);
+                        } while (batch.length > 0);
+                    }
+                };
+                for (const e of entries) { try { await walk(e); } catch (err) { console.log('drop note:', err); } }
+            }
+            return out.length > 0 ? out : fallback;
+        }
+
+        // 進み具合の表示と、中止
+        const importProgressWrap = document.getElementById('importProgressWrap');
+        const importProgressBar = document.getElementById('importProgressBar');
+        const importProgressLabel = document.getElementById('importProgressLabel');
+        const importCancelBtn = document.getElementById('importCancelBtn');
+        const importReportEl = document.getElementById('importReport');
+        let importBusy = false;
+        let importAbort = false;
+        function setImportProgress(done, total, label) {
+            importProgressWrap.classList.remove('hidden');
+            importProgressBar.style.width = (total ? Math.round(done / total * 100) : 0) + '%';
+            importProgressLabel.textContent = label;
+        }
+        function hideImportProgress() { importProgressWrap.classList.add('hidden'); }
+        importCancelBtn.addEventListener('click', () => {
+            importAbort = true;
+            importCancelBtn.disabled = true;
+            importCancelBtn.textContent = '中止しています…';
+        });
+
+        // 取り込み結果の一覧
+        function renderImportReport(rows) {
+            importReportEl.innerHTML = '';
+            if (rows.length === 0) { importReportEl.classList.add('hidden'); return; }
+            importReportEl.classList.remove('hidden');
+            const head = el('div', 'font-bold text-amber-950 mb-1', '取り込み結果');
+            importReportEl.appendChild(head);
+            const list = el('div', 'max-h-48 overflow-y-auto border border-amber-200 rounded bg-white divide-y divide-amber-100');
+            const icon = { ok: '✅', fail: '❌', skip: '⏭', stop: '⏹' };
+            rows.forEach(r => {
+                const row = el('div', 'flex gap-2 p-1.5 text-left');
+                row.appendChild(el('span', 'shrink-0', icon[r.status] || '・'));
+                const txt = el('div', 'min-w-0 break-all');
+                txt.appendChild(el('span', 'font-bold ' + (r.status === 'fail' ? 'text-red-700' : 'text-stone-800'), r.name));
+                txt.appendChild(el('span', 'text-stone-500', '　' + r.text));
+                row.appendChild(txt);
+                list.appendChild(row);
+            });
+            importReportEl.appendChild(list);
+        }
+
+        // 取り込み前の確認画面（まとめて取り込み対応）。「保存」で true、「キャンセル」で false を返す
+        // opts: { existing: 取り込み済みのファイル名の集合, single: 1ファイルだけ選んだか, addFiles: 追加のファイルを解析する関数 }
+        function showImportPreview(staged, opts) {
+            opts = opts || {};
             return new Promise((resolve) => {
                 const modal = document.getElementById('importPreviewModal');
                 const body = document.getElementById('importPreviewBody');
+                const tools = document.getElementById('importPreviewTools');
                 const okBtn = document.getElementById('importPreviewOk');
                 const cancelBtn = document.getElementById('importPreviewCancel');
-                body.innerHTML = '';
+                const addInput = document.getElementById('importPreviewAddInput');
+                const existing = opts.existing || new Set();
                 const thisYear = new Date().getFullYear();
+                const single = !!opts.single;
+                let warnOnly = false;
 
-                const updateOk = () => {
-                    const n = staged.filter(i => i.include).reduce((a, i) => a + i.records.length, 0);
-                    okBtn.textContent = `この内容で保存（${n}件）`;
-                    okBtn.disabled = n === 0;
+                const initItem = (item) => {
+                    if (item.edit) return;
+                    item.isExisting = existing.has(item.records[0].sourceFile);
+                    item.include = !item.isExisting || single;      // 取り込み済みのファイルは、既定では外す（書き込み枠の節約）
+                    item.edit = { name: item.tournamentName, y: 0, m: 0 };
+                    item.open = null;
+                };
+                const sortStaged = () => staged.sort((a, b) => a.fileName.localeCompare(b.fileName, 'ja', { numeric: true }));
+                staged.forEach(initItem);
+                markDuplicateSources(staged);
+                const warnCount = (it) => it.integrity.issues.length + it.notes.length + (it.dupName ? 1 : 0);
+                const isOpen = (it) => it.open === null ? staged.length <= 3 : it.open;   // 少数なら開いたまま、多いと閉じて一覧にする
+
+                // ---- 上部の集計 ----
+                const summaryEl = el('div', 'text-xs text-stone-700 leading-relaxed');
+                const quotaEl = el('div', 'text-[11px] mt-0.5');
+                const msgEl = el('div', 'text-[11px] text-emerald-800 mt-0.5');
+                const updateSummary = () => {
+                    const inc = staged.filter(i => i.include);
+                    const recs = inc.reduce((a, i) => a + i.records.length, 0);
+                    const total = staged.reduce((a, i) => a + i.records.length, 0);
+                    const writes = recs + inc.length;
+                    const nNew = staged.filter(i => !i.isExisting).length;
+                    const nOld = staged.length - nNew;
+                    const nWarn = staged.filter(i => warnCount(i) > 0).length;
+                    summaryEl.textContent = `${staged.length}個のファイル（合計${total.toLocaleString()}件）のうち、${inc.length}個・${recs.toLocaleString()}件を取り込みます。　新規${nNew}・取り込み済み${nOld}・注意あり${nWarn}`;
+                    const level = writes >= IMPORT_WRITE_DANGER ? 2 : writes >= IMPORT_WRITE_WARN ? 1 : 0;
+                    quotaEl.className = 'text-[11px] mt-0.5 ' + (level === 2 ? 'text-red-700 font-bold' : level === 1 ? 'text-amber-700 font-bold' : 'text-stone-500');
+                    quotaEl.textContent = `今回の書き込み: 約${writes.toLocaleString()}件（Firebaseの無料枠は1日あたり約2万件）` +
+                        (level === 2 ? '　⚠️ 上限を超えるおそれがあります。ファイルを分けて、日を置いて取り込むことをおすすめします（「枠に収めて選ぶ」が使えます）'
+                            : level === 1 ? '　無料枠の半分以上を使います。今日すでに使った分は、利用状況ページで確認できます' : '');
+                    okBtn.textContent = `この内容で保存（${inc.length}個・${recs.toLocaleString()}件）`;
+                    okBtn.disabled = inc.length === 0;
                 };
 
-                staged.forEach(item => {
-                    item.include = true;
-                    item.edit = { name: item.tournamentName, y: 0, m: 0 };
-                    const card = el('div', 'border border-amber-300 rounded-lg p-3 bg-amber-50/40');
-
-                    // ファイル名・取り込む／取り込まない
-                    const head = el('label', 'flex items-start gap-2 cursor-pointer');
-                    const cb = el('input'); cb.type = 'checkbox'; cb.checked = true; cb.className = 'mt-1';
-                    cb.addEventListener('change', () => { item.include = cb.checked; card.style.opacity = cb.checked ? '1' : '0.5'; updateOk(); });
-                    const title = el('div', 'min-w-0');
-                    title.appendChild(el('div', 'font-bold text-sm text-stone-800 break-all', item.fileName));
-                    title.appendChild(el('div', 'text-[11px] text-stone-500', `${item.records.length}件の選手記録を読み取りました（チェックを外すと、このファイルは保存しません）`));
-                    head.appendChild(cb); head.appendChild(title);
-                    card.appendChild(head);
-
+                // ---- カード（ファイルごと） ----
+                const buildCardBody = (item) => {
+                    const box = el('div', 'px-2.5 pb-2.5');
                     // 大会名
-                    const nameRow = el('div', 'mt-2');
+                    const nameRow = el('div', 'mt-1');
                     nameRow.appendChild(el('div', 'text-[11px] font-bold text-stone-600 mb-0.5', '大会名'));
                     const nameInput = el('input', 'w-full rounded-md border border-stone-300 p-1.5 text-sm bg-white');
-                    nameInput.type = 'text'; nameInput.value = item.tournamentName;
+                    nameInput.type = 'text'; nameInput.value = item.edit.name;
                     nameInput.addEventListener('input', () => { item.edit.name = nameInput.value.trim() || item.tournamentName; });
                     nameRow.appendChild(nameInput);
-                    card.appendChild(nameRow);
-
+                    box.appendChild(nameRow);
                     // 開催年月
                     const dateRow = el('div', 'mt-2');
                     dateRow.appendChild(el('div', 'text-[11px] font-bold text-stone-600 mb-0.5', '開催年月'));
@@ -1550,56 +1745,160 @@
                     const mSel = el('select', 'rounded-md border border-stone-300 p-1 text-xs bg-white');
                     mSel.appendChild(new Option('自動', ''));
                     for (let m = 1; m <= 12; m++) mSel.appendChild(new Option(`${m}月`, String(m)));
+                    ySel.value = item.edit.y ? String(item.edit.y) : '';
+                    mSel.value = item.edit.m ? String(item.edit.m) : '';
                     ySel.addEventListener('change', () => { item.edit.y = parseInt(ySel.value, 10) || 0; });
                     mSel.addEventListener('change', () => { item.edit.m = parseInt(mSel.value, 10) || 0; });
                     dsel.appendChild(ySel); dsel.appendChild(mSel);
                     dateRow.appendChild(dsel);
                     dateRow.appendChild(el('div', 'text-[11px] text-stone-500 mt-1', `自動判定: ${summarizeDates(item.records)}`));
-                    card.appendChild(dateRow);
-
+                    box.appendChild(dateRow);
                     // シートごとの内容
                     const table = el('table', 'w-full text-[11px] mt-2.5 border-collapse');
                     const thead = el('tr', 'bg-amber-100/70 text-stone-700');
-                    ['シート', '級', '件数', '回戦数', '先頭の選手'].forEach(t => thead.appendChild(el('th', 'text-left p-1 font-bold', t)));
+                    ['シート', '級', '件数', '回戦数', '順位', '先頭の選手'].forEach(t => thead.appendChild(el('th', 'text-left p-1 font-bold', t)));
                     table.appendChild(thead);
                     item.sheetInfo.forEach(si => {
                         const tr = el('tr', 'border-t border-amber-200');
-                        [si.sheetName, si.classes.join('・'), String(si.count), si.rounds + '回戦', si.sample.join('、')].forEach(t => tr.appendChild(el('td', 'p-1 align-top break-all', t)));
+                        const rankText = si.rankMode === 'recorded' ? '記録あり'
+                            : si.rankMode === 'estimated' ? '勝ち数から推定（' + si.rankEst.filter(x => x[1] > 0).map(x => x[0] + x[1]).join('・') + '）'
+                                : '記録なし';
+                        [si.sheetName, si.classes.join('・'), String(si.count), si.rounds + '回戦', rankText, si.sample.join('、')].forEach(t => tr.appendChild(el('td', 'p-1 align-top break-all', t)));
                         table.appendChild(tr);
                     });
                     const wrap = el('div', 'overflow-x-auto'); wrap.appendChild(table);
-                    card.appendChild(wrap);
+                    box.appendChild(wrap);
                     if (item.sheetInfo.skipped && item.sheetInfo.skipped.length) {
-                        card.appendChild(el('div', 'text-[11px] text-stone-500 mt-1', `読み込まなかったシート: ${item.sheetInfo.skipped.join('、')}`));
+                        box.appendChild(el('div', 'text-[11px] text-stone-500 mt-1', `読み込まなかったシート: ${item.sheetInfo.skipped.join('、')}`));
                     }
-
-                    // 読み取り時の注意
-                    if (item.notes.length) {
-                        card.appendChild(el('div', 'mt-2 text-[11px] text-amber-800 bg-amber-100/60 rounded p-1.5', '⚠️ ' + item.notes.join(' / ')));
-                    }
-
+                    if (item.isExisting) box.appendChild(el('div', 'mt-2 text-[11px] text-amber-800 bg-amber-100/60 rounded p-1.5', 'このファイルは、すでに取り込み済みです。チェックを入れて保存すると、同じ選手の記録は上書きされます（書き込み枠も使います）。'));
+                    if (item.dupSkipped) box.appendChild(el('div', 'mt-2 text-[11px] text-red-700 bg-red-50 rounded p-1.5', '同じ名前のファイルが複数あります。更新日時が新しい方を優先し、このファイルは外しています。'));
+                    if (item.notes.length) box.appendChild(el('div', 'mt-2 text-[11px] text-amber-800 bg-amber-100/60 rounded p-1.5', '⚠️ ' + item.notes.join(' / ')));
                     // 整合性チェック
                     const ig = item.integrity;
                     if (ig.issues.length === 0) {
-                        card.appendChild(el('div', 'mt-2 text-[11px] text-emerald-800 bg-emerald-50 rounded p-1.5', '✅ 整合性チェック: 問題は見つかりませんでした（勝敗・相手の名前・枚数差を、相手側の記録と突き合わせました）'));
+                        box.appendChild(el('div', 'mt-2 text-[11px] text-emerald-800 bg-emerald-50 rounded p-1.5', '✅ 整合性チェック: 問題は見つかりませんでした（勝敗・相手の名前・枚数差を、相手側の記録と突き合わせました）'));
                     } else {
                         const det = el('details', 'mt-2 text-[11px] bg-red-50 border border-red-200 rounded p-1.5');
-                        const summ = el('summary', 'cursor-pointer font-bold text-red-800',
-                            `⚠️ 整合性チェック: ${ig.issues.length}件の指摘（` + Object.keys(ig.counts).map(k => `${INTEGRITY_LABELS[k] || k} ${ig.counts[k]}`).join('／') + '）');
-                        det.appendChild(summ);
+                        det.appendChild(el('summary', 'cursor-pointer font-bold text-red-800',
+                            `⚠️ 整合性チェック: ${ig.issues.length}件の指摘（` + Object.keys(ig.counts).map(k => `${INTEGRITY_LABELS[k] || k} ${ig.counts[k]}`).join('／') + '）'));
                         const ul = el('ul', 'list-disc pl-4 mt-1 space-y-0.5 text-stone-700');
                         ig.issues.slice(0, 40).forEach(i => ul.appendChild(el('li', '', i.msg)));
                         det.appendChild(ul);
                         if (ig.issues.length > 40) det.appendChild(el('div', 'mt-1 text-stone-500', `…ほか ${ig.issues.length - 40}件`));
                         det.appendChild(el('div', 'mt-1 text-stone-500', '指摘があっても保存はできます。Excelの入力ミスが疑われる場合は、ファイルを直してから取り込み直してください。'));
-                        card.appendChild(det);
+                        box.appendChild(det);
                     }
-                    body.appendChild(card);
-                });
+                    return box;
+                };
 
-                updateOk();
+                const render = () => {
+                    body.innerHTML = '';
+                    const shown = staged.filter(it => !warnOnly || warnCount(it) > 0);
+                    if (shown.length === 0) body.appendChild(el('div', 'text-center text-xs text-stone-500 p-4', '注意のあるファイルはありません。'));
+                    shown.forEach(item => {
+                        const card = el('div', 'border rounded-lg ' + (item.include ? 'border-amber-300 bg-amber-50/40' : 'border-stone-200 bg-stone-50 opacity-70'));
+                        const head = el('div', 'flex items-start gap-2 p-2.5 cursor-pointer');
+                        const cb = el('input'); cb.type = 'checkbox'; cb.checked = item.include; cb.className = 'mt-1 shrink-0';
+                        cb.addEventListener('click', (ev) => ev.stopPropagation());
+                        cb.addEventListener('change', () => {
+                            item.include = cb.checked;
+                            card.className = 'border rounded-lg ' + (item.include ? 'border-amber-300 bg-amber-50/40' : 'border-stone-200 bg-stone-50 opacity-70');
+                            updateSummary();
+                        });
+                        const info = el('div', 'min-w-0 flex-1');
+                        info.appendChild(el('div', 'font-bold text-sm text-stone-800 break-all', item.fileName));
+                        const badges = el('div', 'flex flex-wrap items-center gap-1 mt-0.5');
+                        const badge = (text, cls) => badges.appendChild(el('span', 'text-[10px] font-bold rounded px-1.5 py-0.5 ' + cls, text));
+                        badge(item.isExisting ? '取り込み済み（上書き）' : '新規', item.isExisting ? 'bg-amber-200 text-amber-900' : 'bg-emerald-100 text-emerald-800');
+                        if (item.dupName) badge('同名ファイルあり', 'bg-red-100 text-red-800');
+                        if (item.integrity.issues.length) badge(`⚠️ 整合性 ${item.integrity.issues.length}件`, 'bg-red-100 text-red-800');
+                        if (item.notes.length) badge('⚠️ 読み取りの注意', 'bg-amber-100 text-amber-800');
+                        badges.appendChild(el('span', 'text-[11px] text-stone-500', `${item.records.length.toLocaleString()}件・${item.sheetInfo.length}シート`));
+                        info.appendChild(badges);
+                        const chev = el('span', 'shrink-0 text-stone-400 text-xs mt-1', isOpen(item) ? '▲' : '▼');
+                        head.appendChild(cb); head.appendChild(info); head.appendChild(chev);
+                        head.addEventListener('click', () => { item.open = !isOpen(item); render(); });
+                        card.appendChild(head);
+                        if (isOpen(item)) card.appendChild(buildCardBody(item));
+                        body.appendChild(card);
+                    });
+                    updateSummary();
+                };
+
+                // ---- 操作ボタン ----
+                tools.innerHTML = '';
+                tools.appendChild(summaryEl);
+                tools.appendChild(quotaEl);
+                const btnCls = 'text-[11px] font-bold bg-white hover:bg-amber-50 border border-amber-400 text-amber-900 rounded px-2 py-1';
+                const row1 = el('div', 'flex flex-wrap gap-1.5 mt-2');
+                const mk = (label, fn, cls) => { const b = el('button', cls || btnCls, label); b.type = 'button'; b.addEventListener('click', fn); row1.appendChild(b); return b; };
+                mk('すべて選ぶ', () => { staged.forEach(i => { i.include = true; }); render(); });
+                mk('すべて外す', () => { staged.forEach(i => { i.include = false; }); render(); });
+                mk('取り込み済みを外す', () => { staged.forEach(i => { if (i.isExisting) i.include = false; }); render(); });
+                mk('枠に収めて選ぶ', () => {
+                    let sum = 0;
+                    staged.forEach(i => {
+                        if (!i.include) return;
+                        const w = i.records.length + 1;
+                        if (sum + w <= IMPORT_WRITE_BUDGET) sum += w; else i.include = false;
+                    });
+                    msgEl.textContent = `書き込みが約${IMPORT_WRITE_BUDGET.toLocaleString()}件以内に収まるよう、先頭から選び直しました。残りは、日を改めて取り込んでください。`;
+                    render();
+                });
+                mk('＋ ファイルを追加', () => addInput.click(), 'text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded px-2 py-1');
+                tools.appendChild(row1);
+                const row2 = el('div', 'flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-[11px] text-stone-700');
+                const wl = el('label', 'flex items-center gap-1 cursor-pointer');
+                const wcb = el('input'); wcb.type = 'checkbox';
+                wcb.addEventListener('change', () => { warnOnly = wcb.checked; render(); });
+                wl.appendChild(wcb); wl.appendChild(document.createTextNode('注意のあるファイルだけ表示'));
+                row2.appendChild(wl);
+                const mk2 = (label, fn) => { const b = el('button', 'underline text-amber-900', label); b.type = 'button'; b.addEventListener('click', fn); row2.appendChild(b); };
+                mk2('すべて開く', () => { staged.forEach(i => { i.open = true; }); render(); });
+                mk2('すべて閉じる', () => { staged.forEach(i => { i.open = false; }); render(); });
+                tools.appendChild(row2);
+                // まとめて開催年月を設定
+                const row3 = el('div', 'flex flex-wrap items-center gap-1.5 mt-2 text-[11px] text-stone-700');
+                row3.appendChild(el('span', 'font-bold', '開催年月をまとめて設定:'));
+                const by = el('select', 'rounded border border-stone-300 p-1 text-[11px] bg-white');
+                by.appendChild(new Option('年', ''));
+                for (let y = thisYear + 1; y >= 2000; y--) by.appendChild(new Option(`${y}年`, String(y)));
+                const bm = el('select', 'rounded border border-stone-300 p-1 text-[11px] bg-white');
+                bm.appendChild(new Option('月', ''));
+                for (let m = 1; m <= 12; m++) bm.appendChild(new Option(`${m}月`, String(m)));
+                const ba = el('button', btnCls, '全ファイルに適用'); ba.type = 'button';
+                ba.addEventListener('click', () => {
+                    const y = parseInt(by.value, 10) || 0, m = parseInt(bm.value, 10) || 0;
+                    if (!y && !m) { msgEl.textContent = '年か月を選んでから、押してください。'; return; }
+                    staged.forEach(i => { i.edit.y = y; i.edit.m = m; });
+                    msgEl.textContent = `全${staged.length}ファイルの開催年月を ${y ? y + '年' : '自動'}${m ? m + '月' : ''} にしました。`;
+                    render();
+                });
+                row3.appendChild(by); row3.appendChild(bm); row3.appendChild(ba);
+                tools.appendChild(row3);
+                tools.appendChild(msgEl);
+
+                // ---- ファイルの追加 ----
+                addInput.onchange = async () => {
+                    const more = Array.from(addInput.files || []);
+                    addInput.value = '';
+                    if (more.length === 0 || !opts.addFiles) return;
+                    msgEl.textContent = '追加のファイルを解析しています…';
+                    okBtn.disabled = true;
+                    let res;
+                    try { res = await opts.addFiles(more, (i, n, name) => { msgEl.textContent = `追加のファイルを解析しています… ${i} / ${n}：${name}`; }); }
+                    catch (e) { res = { added: [], failed: [String(e && e.message || e)] }; }
+                    res.added.forEach(initItem);
+                    sortStaged();
+                    markDuplicateSources(staged);
+                    msgEl.textContent = `${res.added.length}個を追加しました。` + (res.skippedCount ? `（対象外・重複 ${res.skippedCount}個は除きました）` : '') + (res.failed && res.failed.length ? ` 読み込めなかったファイル: ${res.failed.join(' / ')}` : '');
+                    render();
+                };
+
+                render();
                 modal.classList.remove('hidden');
-                const finish = (ok) => { modal.classList.add('hidden'); okBtn.onclick = null; cancelBtn.onclick = null; resolve(ok); };
+                const finish = (ok) => { modal.classList.add('hidden'); okBtn.onclick = null; cancelBtn.onclick = null; addInput.onchange = null; resolve(ok); };
                 okBtn.onclick = () => finish(true);
                 cancelBtn.onclick = () => finish(false);
             });
@@ -1608,23 +1907,30 @@
         const excelFileInput = document.getElementById('excelFileInput');
         const importStatus = document.getElementById('importStatus');
 
-excelFileInput.addEventListener('change', async function(e) {
+async function importFiles(initialFiles) {
             if (!auth.currentUser || auth.currentUser.email !== ADMIN_EMAIL) {
                 alert("データ取り込み権限がありません。管理者としてログインしてください。");
-                excelFileInput.value = '';
                 return;
             }
-
-            const files = Array.from(e.target.files || []);
-            if (files.length === 0) return;
+            if (importBusy) {
+                alert("いま別の取り込みを実行中です。終わってからもう一度お試しください。");
+                return;
+            }
+            const picked = filterExcelFiles(initialFiles);
+            const files = picked.files;
 
             const setStatus = (text, kind) => {
                 importStatus.textContent = text;
                 importStatus.classList.remove('hidden', 'text-amber-800', 'text-red-600', 'text-emerald-700');
                 importStatus.classList.add(kind === 'error' ? 'text-red-600' : kind === 'ok' ? 'text-emerald-700' : 'text-amber-800');
             };
-
-            setStatus("解析してクラウドに保存しています...", 'progress');
+            if (files.length === 0) {
+                setStatus("Excelファイル（.xls / .xlsx）が見つかりませんでした。", 'error');
+                return;
+            }
+            const excluded = picked.skipped + picked.dup;
+            const preNote = excluded > 0 ? `（Excel以外・重複の${excluded}個は除きました）` : '';
+            setStatus(`${files.length}個のファイルを解析します...${preNote}`, 'progress');
 
             // 全角→半角
             const toHalf = (str) => String(str ?? "")
@@ -2123,6 +2429,15 @@ excelFileInput.addEventListener('change', async function(e) {
                         records.push(record);
                     }
                 }
+                // 順位の記録がない大会は、勝ち数から「優勝・準優勝・3位」を推定する（最大勝ち数が級ごとに違うので、シート×級でまとめる）
+                const rankGroups = new Map();
+                records.forEach(r => {
+                    const k = r.sheetName + '|' + r.playerClass;
+                    if (!rankGroups.has(k)) rankGroups.set(k, []);
+                    rankGroups.get(k).push(r);
+                });
+                rankGroups.forEach(rs => inferSheetRanks(rs));
+
                 // 取り込み前の確認画面に出す、シートごとの情報
                 if (sheetInfo) {
                     targets.forEach(t => {
@@ -2133,7 +2448,9 @@ excelFileInput.addEventListener('change', async function(e) {
                             count: rs.length,
                             rounds: t.layout.rounds.length,
                             sample: rs.slice(0, 3).map(r => r.playerName),
-                            hasKana: t.layout.kanaCol !== null
+                            hasKana: t.layout.kanaCol !== null,
+                            rankMode: rs.some(r => r.rank) ? 'recorded' : rs.some(r => r.rankEst) ? 'estimated' : 'none',
+                            rankEst: ['優勝', '準優勝', '3位'].map(k => [k, rs.filter(r => !r.rank && r.rankEst === k).length])
                         });
                     });
                     sheetInfo.skipped = workbook.SheetNames.filter(n => !targets.some(t => t.sheetName === n));
@@ -2141,28 +2458,34 @@ excelFileInput.addEventListener('change', async function(e) {
                 return records;
             }
 
-            let totalAdded = 0;
-            const failures = [];
-            const allNotes = [];
-            const usedDates = new Set();
+            importBusy = true;
+            importAbort = false;
+            importCancelBtn.disabled = false;
+            importCancelBtn.textContent = '中止';
+            renderImportReport([]);
+            const leaveGuard = (ev) => { ev.preventDefault(); ev.returnValue = ''; };
 
-            const explainError = (error) => {
-                let reason = error && error.message ? error.message : String(error);
-                if (error && error.code === 'permission-denied') {
-                    reason = "Firestoreへの書き込み権限がありません（Firestoreのセキュリティルールを確認してください）";
-                } else if (error && error.code) {
-                    reason = `${error.code}: ${reason}`;
-                }
-                return reason;
-            };
+            try {
+                let totalAdded = 0;
+                const failures = [];
+                const allNotes = [];
+                const usedDates = new Set();
+                const reportRows = [];
 
-            // ① すべてのファイルを解析する（まだ保存しない）
-            const staged = [];
-            for (const file of files) {
-                const fileNotes = [];
-                const sheetInfo = [];
-                try {
-                    setStatus(`${file.name} を解析しています...`, 'progress');
+                const explainError = (error) => {
+                    let reason = error && error.message ? error.message : String(error);
+                    if (error && error.code === 'permission-denied') {
+                        reason = "Firestoreへの書き込み権限がありません（Firestoreのセキュリティルールを確認してください）";
+                    } else if (error && error.code) {
+                        reason = `${error.code}: ${reason}`;
+                    }
+                    return reason;
+                };
+
+                // 1ファイルを解析する（保存はしない）
+                const parseOne = async (file) => {
+                    const fileNotes = [];
+                    const sheetInfo = [];
                     const data = await readFile(file);
                     const workbook = XLSX.read(data, { type: 'array', cellDates: true });
                     const records = parseWorkbook(workbook, file.name, fileNotes, {
@@ -2172,39 +2495,81 @@ excelFileInput.addEventListener('change', async function(e) {
                     if (records.length === 0) {
                         throw new Error("選手データ（A列がNo.の行）が見つかりませんでした。シート名: " + workbook.SheetNames.join(", "));
                     }
-                    staged.push({ file, fileName: file.name, records, notes: fileNotes, sheetInfo, integrity: checkIntegrity(records), tournamentName: records[0].tournamentName });
-                } catch (error) {
-                    console.error("Parse error:", file.name, error);
-                    failures.push(`${file.name}：${explainError(error)}`);
-                }
-            }
-            excelFileInput.value = '';
+                    return { file, fileName: file.name, records, notes: fileNotes, sheetInfo, integrity: checkIntegrity(records), tournamentName: records[0].tournamentName };
+                };
 
-            // ② 内容を確認してもらう
-            let toSave = [];
-            if (staged.length > 0) {
-                setStatus("取り込み内容を確認してください（確認画面が開いています）", 'progress');
-                const approved = await showImportPreview(staged);
+                // ① すべてのファイルを解析する（まだ保存しない）
+                const staged = [];
+                for (let i = 0; i < files.length; i++) {
+                    if (importAbort) break;
+                    setImportProgress(i, files.length, `解析中 ${i + 1} / ${files.length}：${files[i].name}`);
+                    try {
+                        staged.push(await parseOne(files[i]));
+                    } catch (error) {
+                        console.error("Parse error:", files[i].name, error);
+                        failures.push(`${files[i].name}：${explainError(error)}`);
+                        reportRows.push({ status: 'fail', name: files[i].name, text: explainError(error) });
+                    }
+                    await new Promise(r => setTimeout(r, 0));   // 画面を固めないよう、1ファイルごとに一息つく
+                }
+                hideImportProgress();
+                if (importAbort) { setStatus("解析を中止しました。何も保存していません。", 'progress'); return; }
+                if (staged.length === 0) {
+                    setStatus(`読み込めたファイルがありませんでした → ${failures.join(' / ')}`, 'error');
+                    renderImportReport(reportRows);
+                    return;
+                }
+
+                // ② 内容を確認してもらう（取り込み済みのファイルは、既定で外れた状態で開く）
+                if (!fileIndexReady) { try { await refreshFileList(); } catch (e) { /* 一覧が読めなくても続ける */ } }
+                const existing = new Set(fileEntries.map(en => en.key));
+                setStatus(`取り込み内容を確認してください（確認画面が開いています）${preNote}`, 'progress');
+                const approved = await showImportPreview(staged, {
+                    existing,
+                    single: files.length === 1,
+                    // 確認画面から、ファイルを追加する
+                    addFiles: async (more, onProgress) => {
+                        const pk = filterExcelFiles(more);
+                        const have = new Set(staged.map(it => `${it.file.name}|${it.file.size}|${it.file.lastModified}`));
+                        const added = [], failed = [];
+                        let skippedCount = pk.skipped + pk.dup;
+                        for (let i = 0; i < pk.files.length; i++) {
+                            const f = pk.files[i];
+                            if (have.has(`${f.name}|${f.size}|${f.lastModified}`)) { skippedCount++; continue; }
+                            if (onProgress) onProgress(i + 1, pk.files.length, f.name);
+                            try { const it = await parseOne(f); staged.push(it); added.push(it); }
+                            catch (error) { failed.push(`${f.name}（${explainError(error)}）`); failures.push(`${f.name}：${explainError(error)}`); reportRows.push({ status: 'fail', name: f.name, text: explainError(error) }); }
+                            await new Promise(r => setTimeout(r, 0));
+                        }
+                        return { added, failed, skippedCount };
+                    }
+                });
                 if (!approved) {
                     setStatus("取り込みをキャンセルしました。" + (failures.length ? ` 読み込めなかったファイル → ${failures.join(' / ')}` : ''), 'progress');
                     return;
                 }
-                toSave = staged.filter(i => i.include);
-            }
+                const toSave = staged.filter(i => i.include);
+                staged.filter(i => !i.include).forEach(i => reportRows.push({ status: 'skip', name: i.fileName, text: (i.dupSkipped ? '同名ファイルがあるため外しました' : i.isExisting ? '取り込み済みのため外しました' : '外しました') + `（${i.records.length.toLocaleString()}件）` }));
 
-            // ③ 保存する
-            for (const item of toSave) {
-                const { file, records } = item;
-                try {
-                    applyPreviewEdits(item);
-                    records.forEach(r => usedDates.add(r.date));
-                    item.notes.forEach(n => allNotes.push(`${file.name} ${n}`));
+                // ③ 保存する
+                window.addEventListener('beforeunload', leaveGuard);
+                const totalRecords = toSave.reduce((a, i) => a + i.records.length, 0);
+                let doneRecords = 0;
+                for (let idx = 0; idx < toSave.length; idx++) {
+                    if (importAbort) break;
+                    const item = toSave[idx];
+                    const { file, records } = item;
+                    try {
+                        applyPreviewEdits(item);
+                        records.forEach(r => usedDates.add(r.date));
+                        item.notes.forEach(n => allNotes.push(`${file.name} ${n}`));
+                        setImportProgress(doneRecords, totalRecords, `保存中 ${idx + 1} / ${toSave.length}：${file.name}`);
 
                     if (isCloudConnected && auth.currentUser) {
                         if (!fileIndexReady) await refreshFileList();   // 一覧ドキュメントを先に用意しておく
                         // Firestoreへ書き込み（サイズを見積もって小分けにする）
                         await writeRecordsSafely(records, (done, total) => {
-                            setStatus(`${file.name} を保存しています... ${done} / ${total} 件`, 'progress');
+                            setImportProgress(doneRecords + done, totalRecords, `保存中 ${idx + 1} / ${toSave.length}：${file.name}（${done.toLocaleString()} / ${total.toLocaleString()}件）`);
                         });
                         // 取り込み済みファイルの一覧（削除用）に登録
                         await setDoc(fileIndexDocRef, {
@@ -2229,27 +2594,58 @@ excelFileInput.addEventListener('change', async function(e) {
                         });
                         refreshFileList();
                     }
-                    totalAdded += records.length;
-                } catch (error) {
-                    console.error("Import error:", file.name, error);
-                    failures.push(`${file.name}：${explainError(error)}`);
+                        totalAdded += records.length;
+                        reportRows.push({ status: 'ok', name: file.name, text: `${records.length.toLocaleString()}件を保存（${records[0].date}）` });
+                    } catch (error) {
+                        console.error("Import error:", file.name, error);
+                        failures.push(`${file.name}：${explainError(error)}`);
+                        reportRows.push({ status: 'fail', name: file.name, text: explainError(error) });
+                    }
+                    doneRecords += records.length;
                 }
-            }
+                // 中止したときの、未保存のファイル
+                const savedNames = new Set(reportRows.filter(r => r.status === 'ok' || r.status === 'fail').map(r => r.name));
+                toSave.filter(i => !savedNames.has(i.file.name)).forEach(i => reportRows.push({ status: 'stop', name: i.file.name, text: `中止したため保存していません（${i.records.length.toLocaleString()}件）` }));
 
-            excelFileInput.value = '';
+                const okCount = reportRows.filter(r => r.status === 'ok').length;
+                const stopCount = reportRows.filter(r => r.status === 'stop').length;
+                renderImportReport(reportRows);
+                if (stopCount > 0) {
+                    setStatus(`中止しました。${okCount}個（${totalAdded.toLocaleString()}件）まで保存済みで、残り${stopCount}個は保存していません。`, 'error');
+                } else if (failures.length === 0) {
+                    setStatus(`${okCount}個のファイルから ${totalAdded.toLocaleString()} 件を取り込みました！（開催年月: ${Array.from(usedDates).join('・')}）${preNote}` + (allNotes.length ? `（注意: ${allNotes.join(' / ')}）` : ''), 'ok');
+                } else {
+                    const head = totalAdded > 0 ? `${okCount}個（${totalAdded.toLocaleString()}件）を取り込みましたが、` : "";
+                    setStatus(`${head}失敗したファイルがあります → ${failures.join(" / ")}`, 'error');
+                }
+                if (totalAdded > 0) {
+                    refreshRecordCount(true);
+                    refreshFileList();
+                    if (lastSearchQuery) performSearch();
+                }
+            } finally {
+                importBusy = false;
+                hideImportProgress();
+                window.removeEventListener('beforeunload', leaveGuard);
+            }
+        }
 
-            if (failures.length === 0) {
-                setStatus(`${files.length}個のファイルから ${totalAdded} 件を取り込みました！（開催年月: ${Array.from(usedDates).join('・')}）` + (allNotes.length ? `（注意: ${allNotes.join(' / ')}）` : ''), 'ok');
-            } else {
-                const head = totalAdded > 0 ? `${totalAdded} 件を取り込みましたが、` : "";
-                setStatus(`${head}読み込みに失敗したファイルがあります → ${failures.join(" / ")}`, 'error');
-            }
-            if (totalAdded > 0) {
-                refreshRecordCount(true);
-                refreshFileList();
-                if (lastSearchQuery) performSearch();
-            }
+        // ファイル選択・フォルダ選択・ドラッグ＆ドロップのどれからでも、同じ取り込みを始める
+        excelFileInput.addEventListener('change', (e) => { const list = Array.from(e.target.files || []); e.target.value = ''; importFiles(list); });
+        const excelFolderInput = document.getElementById('excelFolderInput');
+        excelFolderInput.addEventListener('change', (e) => { const list = Array.from(e.target.files || []); e.target.value = ''; importFiles(list); });
+        const importDropZone = document.getElementById('importDropZone');
+        ['dragenter', 'dragover'].forEach(ev => importDropZone.addEventListener(ev, (e) => { e.preventDefault(); importDropZone.classList.add('bg-amber-100'); }));
+        ['dragleave', 'dragend'].forEach(ev => importDropZone.addEventListener(ev, () => importDropZone.classList.remove('bg-amber-100')));
+        importDropZone.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            importDropZone.classList.remove('bg-amber-100');
+            const list = await collectDroppedFiles(e.dataTransfer);
+            importFiles(list);
         });
+        // 取り込み欄の外にファイルを落としても、ブラウザがそのファイルを開いてしまわないようにする
+        window.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault(); });
+        window.addEventListener('drop', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files') && !importDropZone.contains(e.target)) e.preventDefault(); });
 
         // Search & Filter Operations
         const searchInput = document.getElementById('searchInput');
@@ -2545,6 +2941,38 @@ excelFileInput.addEventListener('change', async function(e) {
             return box;
         }
 
+        // ===== 級ごとの成績表 =====
+        function buildClassTable(rows) {
+            const wrap = el('div', 'mt-3');
+            wrap.appendChild(el('p', 'text-[11px] font-bold text-amber-900 mb-1', '級ごとの成績'));
+            const scroll = el('div', 'overflow-x-auto');
+            const table = el('table', 'w-full text-xs border-collapse');
+            const showFourth = rows.some(r => r.fourths > 0);
+            const heads = ['級', '出場', '優勝', '準優勝', '3位'].concat(showFourth ? ['4位'] : [], ['平均勝ち数', '最高']);
+            const hd = el('tr', 'bg-amber-100/70 text-stone-700');
+            heads.forEach(t => hd.appendChild(el('th', 'p-1.5 text-center font-bold whitespace-nowrap', t)));
+            table.appendChild(hd);
+            rows.forEach(r => {
+                const tr = el('tr', 'border-t border-amber-200 text-center');
+                tr.appendChild(el('td', 'p-1.5 font-bold text-amber-900 whitespace-nowrap', r.cls));
+                tr.appendChild(el('td', 'p-1.5', String(r.entries)));
+                const cell = (n, hot) => el('td', 'p-1.5' + (n ? (hot ? ' font-bold text-red-700 bg-red-50' : ' font-bold text-amber-800') : ' text-stone-300'), n ? String(n) : '–');
+                tr.appendChild(cell(r.titles, true));
+                tr.appendChild(cell(r.runnerUps, false));
+                tr.appendChild(cell(r.thirds, false));
+                if (showFourth) tr.appendChild(cell(r.fourths, false));
+                tr.appendChild(el('td', 'p-1.5', r.avgWins.toFixed(1) + '勝'));
+                tr.appendChild(el('td', 'p-1.5', r.maxWins + '勝'));
+                table.appendChild(tr);
+            });
+            scroll.appendChild(table);
+            wrap.appendChild(scroll);
+            const notes = ['順位は、記録されている大会が対象です'];
+            if (rows.some(r => r.estimated > 0)) notes.push('順位の記録がない大会は、勝ち数から優勝・準優勝・3位を推定しています（結果カードに「推定」と表示）');
+            wrap.appendChild(el('p', 'text-[10px] text-stone-400 mt-1', '※ ' + notes.join('。') + '。'));
+            return wrap;
+        }
+
         // ===== 選手の成績サマリー =====
         function renderPlayerSummary(st, filtered) {
             playerSummaryEl.innerHTML = '';
@@ -2592,7 +3020,7 @@ excelFileInput.addEventListener('change', async function(e) {
             top.appendChild(left); top.appendChild(right);
             card.appendChild(top);
 
-            const grid = el('div', 'grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3');
+            const grid = el('div', 'grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3');
             const stat = (label, value) => {
                 const c = el('div', 'bg-amber-50/60 border border-amber-200 rounded-lg p-2');
                 c.appendChild(el('p', 'text-[10px] text-stone-500 font-bold', label));
@@ -2606,8 +3034,11 @@ excelFileInput.addEventListener('change', async function(e) {
             if (sum.runnerUps) honors.push(`準優勝${sum.runnerUps}`);
             if (sum.thirds) honors.push(`3位${sum.thirds}`);
             stat('優勝・入賞', honors.length ? honors.join('・') : '—');
-            stat('級ごとの出場', CLASS_LIST.filter(c => sum.byClass[c]).map(c => `${c}${sum.byClass[c]}`).join(' / ') || '—');
             card.appendChild(grid);
+
+            // 級ごとの成績（昇級・昇段の条件になる入賞を、級ごとに見られるように）
+            const classRows = summarizeByClass(nameHits);
+            if (classRows.length) card.appendChild(buildClassTable(classRows));
 
             // 選手レポート（ボタンを押したときだけ作る）
             const pkey = players[0].key;
@@ -2803,6 +3234,15 @@ excelFileInput.addEventListener('change', async function(e) {
             if (decodeSearchHash(location.hash).q) pendingUrlRestore = true;
         })();
 
+        // 結果カードに付ける順位の札（優勝・準優勝・3位・4位。推定のものは「（推定）」付き）
+        function rankChipHtml(rec) {
+            const t = rankLabel(rec);
+            if (!t) return '';
+            const p = placeOf(rec);
+            const cls = p === 1 ? 'bg-red-600 text-white' : p === 2 ? 'bg-orange-500 text-white' : p === 3 ? 'bg-amber-500 text-white' : 'bg-stone-300 text-stone-800';
+            return `<span class="inline-block ${cls} rounded px-2 py-0.5 text-[11px] font-bold mr-2 align-middle">${esc(t)}</span>`;
+        }
+
         function renderResults(results) {
             resultsContainer.innerHTML = '';
             const grouped = groupToggle.checked;
@@ -2826,6 +3266,7 @@ excelFileInput.addEventListener('change', async function(e) {
                     <div class="flex justify-between items-start mb-2">
                         <div>
                             <span class="inline-block bg-amber-100 text-amber-900 border border-amber-300 rounded px-2.5 py-0.5 text-xs font-bold mr-2 font-karuta">${esc(record.playerClass || '不明')}</span>
+                            ${rankChipHtml(record)}
                             <h3 class="text-lg font-bold text-stone-900 inline-block font-karuta">${esc(record.playerName)}</h3>
                             <p class="text-xs text-stone-500 mt-0.5 font-medium">${esc(record.society || '所属記載なし')}</p>
                         </div>
