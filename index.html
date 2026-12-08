@@ -953,6 +953,87 @@
         const rMonthIdx = (key) => Math.floor(key / 100) * 12 + (key % 100 || 6);
         const REPORT_STRONG_MAXWINS = 4;   // 他の大会で4勝以上した相手は「実績上位」とみなす
 
+        // ===== 昇級の判定 =====
+        // 昇級は「その下の級で昇級規定を満たしたとき」に起こるので、級の出場時期の差ではなく、規定を満たす成績があったかで見る。
+        // 目安：全日本かるた協会 段位審査規程・昇段基準（3位＝ベスト4）。E級・D級はベスト4以上、C級は準優勝以上、B級は優勝または準優勝2回。
+        // 非公認大会や、このデータにない大会での昇級は分からない／参加16名未満の大会は昇段基準の対象外だが人数は分からない、という限界がある。
+        const PROMOTION_RULE = {
+            'E級': { next: 'D級', place: 3, label: 'ベスト4（3位）以上' },
+            'D級': { next: 'C級', place: 3, label: 'ベスト4（3位）以上' },
+            'C級': { next: 'B級', place: 2, label: '準優勝以上' },
+            'B級': { next: 'A級', place: 1, label: '優勝または準優勝2回' }
+        };
+        const rYM = (key) => { const y = Math.floor(key / 100), m = key % 100; return m ? `${y}年${m}月` : `${y}年`; };
+        const rPlaceWord = (p) => p === 1 ? '優勝' : p === 2 ? '準優勝' : p === 3 ? 'ベスト4（3位）' : `${p}位`;
+        // ある級の記録（時期順）が、その級の昇級規定を満たしているか。
+        // 戻り値 { status: 'met' | 'partial' | 'maybe' | 'none', rec, p }（met＝満たした最初の大会）
+        function checkPromotionRule(cls, recsInClass) {
+            const rule = PROMOTION_RULE[cls];
+            if (!rule) return null;
+            const list = recsInClass.map(r => ({ r, p: placeOf(r) })).filter(x => x.p !== null)
+                .sort((a, b) => getEventKey(a.r) - getEventKey(b.r));
+            if (cls === 'B級') {
+                const win = list.find(x => x.p === 1);
+                const ru = list.filter(x => x.p === 2);
+                const cand = [];
+                if (win) cand.push({ rec: win.r, p: 1 });
+                if (ru.length >= 2) cand.push({ rec: ru[1].r, p: 2, twice: true });   // 2回目の準優勝で規定を満たす
+                if (cand.length) { cand.sort((a, b) => getEventKey(a.rec) - getEventKey(b.rec)); return { status: 'met', ...cand[0] }; }
+                if (ru.length === 1) return { status: 'partial', rec: ru[0].r, p: 2 };
+                return { status: 'none' };
+            }
+            const hit = list.find(x => x.p <= rule.place);
+            if (hit) return { status: 'met', rec: hit.r, p: hit.p };
+            // 4位は大会によって「3位決定戦の敗者（ベスト4）」の場合があるので、確実とは言わず可能性として扱う
+            const four = rule.place === 3 ? list.find(x => x.p === 4) : null;
+            if (four) return { status: 'maybe', rec: four.r, p: 4 };
+            return { status: 'none' };
+        }
+        // 出場記録から、昇級（新しい最高の級への出場）の経過を取り出す
+        function analyzePromotions(recs) {
+            const items = recs.filter(r => getEventKey(r) > 0 && CLASS_LEVEL[r.playerClass])
+                .sort((a, b) => getEventKey(a) - getEventKey(b) || CLASS_LEVEL[a.playerClass] - CLASS_LEVEL[b.playerClass]);
+            const res = { events: [], items, baseClass: items.length ? items[0].playerClass : '', maxClass: '', pending: null };
+            if (!items.length) return res;
+            const firstKey = {};
+            let maxLv = 0, maxCls = '';
+            items.forEach(r => {
+                const cls = r.playerClass, lv = CLASS_LEVEL[cls], key = getEventKey(r);
+                if (firstKey[cls] === undefined) firstKey[cls] = key;
+                if (lv > maxLv) {
+                    if (maxLv > 0) {
+                        // 昇級の前に、前の級に「より前の月」の出場があるときだけ昇級とみなす（同じ月に複数の級へ出ているだけの場合は除く）
+                        const fromRecs = items.filter(o => o.playerClass === maxCls && getEventKey(o) < key);
+                        if (fromRecs.length) {
+                            const check = checkPromotionRule(maxCls, fromRecs);
+                            const ev = {
+                                from: maxCls, to: cls, toKey: key, skipped: lv - maxLv > 1,
+                                isBase: maxCls === res.baseClass && res.events.length === 0,
+                                check, fromEntries: fromRecs.length, fromFirstKey: firstKey[maxCls]
+                            };
+                            if (check && check.status === 'met') {
+                                const qk = getEventKey(check.rec);
+                                ev.qualKey = qk;
+                                ev.monthsToQualify = Math.max(0, rMonthIdx(qk) - rMonthIdx(firstKey[maxCls]));
+                                ev.entriesToQualify = fromRecs.filter(o => getEventKey(o) <= qk).length;
+                                ev.lagMonths = Math.max(0, rMonthIdx(key) - rMonthIdx(qk));
+                            }
+                            res.events.push(ev);
+                        }
+                    }
+                    maxLv = lv; maxCls = cls;
+                }
+            });
+            res.maxClass = maxCls;
+            // いま最上位の級で出場していて、その級の昇級規定を満たす成績がある場合（昇級済みかどうかはデータからは分からない）
+            const last = items[items.length - 1];
+            if (last.playerClass === maxCls && PROMOTION_RULE[maxCls]) {
+                const chk = checkPromotionRule(maxCls, items.filter(o => o.playerClass === maxCls));
+                if (chk && chk.status === 'met') res.pending = { cls: maxCls, check: chk };
+            }
+            return res;
+        }
+
         // lookupOpp(試合, その選手の記録) → 相手の「他の大会での実績」{ n, maxWins, avgWins, topLevel }（分からなければ null）
         function buildPlayerReport(records, lookupOpp) {
             const recs = records.slice().sort((a, b) => getEventKey(a) - getEventKey(b));
@@ -1009,7 +1090,7 @@
             let best = null;
             played.forEach(r => {
                 const c = winLossCounts(r);
-                const v = c.w * 1000 + (CLASS_LEVEL[r.playerClass] || 0) * 10 + getEventKey(r) / 1e6;   // 勝ち数 → 級 → 新しさ
+                const v = (CLASS_LEVEL[r.playerClass] || 0) * 1000 + c.w * 10 + getEventKey(r) / 1e6;   // 級 → 勝ち数 → 新しさ
                 if (!best || v > best.v) best = { r, c, v };
             });
             const honorParts = [];
@@ -1017,57 +1098,77 @@
                 honorParts.push('入賞歴は' + byCls.map(e => `${e.cls}で` + [e.titles ? `優勝${e.titles}回` : '', e.runnerUps ? `準優勝${e.runnerUps}回` : '', e.thirds ? `3位${e.thirds}回` : ''].filter(Boolean).join('・')).join('、'));
                 if (byCls.some(e => e.estimated > 0)) out.caveats.push('順位の一部は、勝ち数からの推定です。');
             }
-            if (best && best.c.w >= 1 && recs.length >= 2) honorParts.push(`最も勝ち進んだのは${best.r.tournamentName}（${best.r.date || '時期不明'}・${best.r.playerClass}）の${best.c.w}勝`);
+            if (best && best.c.w >= 1 && recs.length >= 2) honorParts.push(`${best.r.playerClass}での最高成績は${best.r.tournamentName}（${best.r.date || '時期不明'}）の${best.c.w}勝`);
             if (honorParts.length) out.lines.push({ tag: '実績', text: honorParts.join('。') + '。' });
 
             // --- 近況（直近の大会と、それ以前の1大会あたり平均勝ち数の比較） ---
             const koDated = koRecs.filter(r => getEventKey(r) > 0);
             if (koDated.length >= 4) {
                 const k = Math.min(3, Math.floor(koDated.length / 2));
-                const ra = rMean(koDated.slice(-k).map(r => winLossCounts(r).w));
-                const pa = rMean(koDated.slice(0, -k).map(r => winLossCounts(r).w));
+                const recentList = koDated.slice(-k), earlierList = koDated.slice(0, -k);
+                const ra = rMean(recentList.map(r => winLossCounts(r).w));
+                const pa = rMean(earlierList.map(r => winLossCounts(r).w));
                 const d = ra - pa;
-                flags.trend = d >= 0.8 ? 'up' : d <= -0.8 ? 'down' : 'flat';
-                const text = flags.trend === 'up'
-                    ? `直近${k}大会は1大会平均${ra.toFixed(1)}勝で、それ以前（${pa.toFixed(1)}勝）から伸びており、上昇傾向です。`
-                    : flags.trend === 'down'
-                        ? `直近${k}大会は1大会平均${ra.toFixed(1)}勝と、それ以前（${pa.toFixed(1)}勝）からはやや下がっています。`
-                        : `直近${k}大会は1大会平均${ra.toFixed(1)}勝で、それ以前（${pa.toFixed(1)}勝）と同じ水準の安定した成績です。`;
+                const lvOf = (list) => Math.max(...list.map(r => CLASS_LEVEL[r.playerClass] || 0));
+                const recentLv = lvOf(recentList), earlierLv = lvOf(earlierList);
+                let text;
+                if (recentLv > earlierLv) {
+                    // 級が上がると相手が強くなり、勝ち数は下がりやすい。同じ土俵で比べられないので、下降とは言わない
+                    const rc = Object.keys(CLASS_LEVEL).find(c => CLASS_LEVEL[c] === recentLv);
+                    if (d >= -0.5) {
+                        flags.trend = 'upClass';
+                        text = `直近${k}大会は${rc}で1大会平均${ra.toFixed(1)}勝です。級が上がってからも、それ以前（${pa.toFixed(1)}勝）に劣らない成績を残しています。`;
+                    } else {
+                        flags.trend = 'promoted';
+                        text = `直近${k}大会は${rc}で1大会平均${ra.toFixed(1)}勝です。級が上がって相手が強くなっているため、それ以前（${pa.toFixed(1)}勝）とは単純に比べられません。`;
+                    }
+                } else {
+                    flags.trend = d >= 0.8 ? 'up' : d <= -0.8 ? 'down' : 'flat';
+                    text = flags.trend === 'up'
+                        ? `直近${k}大会は1大会平均${ra.toFixed(1)}勝で、それ以前（${pa.toFixed(1)}勝）から伸びており、上昇傾向です。`
+                        : flags.trend === 'down'
+                            ? `直近${k}大会は1大会平均${ra.toFixed(1)}勝と、それ以前（${pa.toFixed(1)}勝）からはやや下がっています。`
+                            : `直近${k}大会は1大会平均${ra.toFixed(1)}勝で、それ以前（${pa.toFixed(1)}勝）と同じ水準の安定した成績です。`;
+                }
                 out.lines.push({ tag: '近況', text });
             }
 
-            // --- 昇級のペース（各級に初めて出場した時期から見る） ---
-            const firstSeen = {};
-            dated.forEach(r => {
-                const lv = CLASS_LEVEL[r.playerClass];
-                if (!lv) return;
-                const mi = rMonthIdx(getEventKey(r));
-                if (firstSeen[r.playerClass] === undefined || mi < firstSeen[r.playerClass]) firstSeen[r.playerClass] = mi;
-            });
-            const seq = Object.keys(firstSeen).sort((a, b) => firstSeen[a] - firstSeen[b]);
-            const promos = [];
-            let cur = null;
-            seq.forEach(c => {
-                if (cur === null) { cur = c; return; }
-                if (CLASS_LEVEL[c] > CLASS_LEVEL[cur]) {
-                    const months = firstSeen[c] - firstSeen[cur];
-                    if (months > 0) promos.push({ from: cur, to: c, months });
-                    cur = c;
+            // --- 昇級（昇級規定を満たした成績があったか／各級で規定を満たすまでの期間） ---
+            const pr = analyzePromotions(recs);
+            const promoParts = [];
+            if (pr.events.length) {
+                const evText = (e) => {
+                    const rule = PROMOTION_RULE[e.from];
+                    const gap = e.skipped ? `（${e.from}と${e.to}の間の級の出場は記録にありません）` : '';
+                    if (e.check && e.check.status === 'met') {
+                        const when = `${rPlaceWord(e.check.p)}${e.check.twice ? '（2回目）' : ''}${e.check.rec.rank || !e.check.rec.rankEst ? '' : '（推定）'}`;
+                        if (e.isBase) return `${e.from}で${rYM(e.qualKey)}に${when}となり、${e.to}に昇級しています${gap}`;
+                        const dur = e.entriesToQualify === 1 ? `最初の大会（${rYM(e.qualKey)}）で` : `${e.entriesToQualify}大会目（${e.monthsToQualify >= 1 ? '約' + e.monthsToQualify + 'か月' : '1か月以内'}・${rYM(e.qualKey)}）に`;
+                        return `${e.from}では${dur}${when}となり、${e.to}に昇級しています${gap}`;
+                    }
+                    if (e.check && e.check.status === 'maybe') return `${e.from}で${rYM(getEventKey(e.check.rec))}に4位となった後、${e.to}へ上がっています。4位がベスト4を指すかは大会によるため、規定を満たしたかは記録だけでは断定できません${gap}`;
+                    if (e.check && e.check.status === 'partial') return `${e.from}で${rYM(getEventKey(e.check.rec))}に準優勝した後、${e.to}へ上がっています。${e.from}は優勝または準優勝2回が規定のため、記録だけでは規定を満たしたか確認できません${gap}`;
+                    return `${e.from}から${e.to}へ上がっていますが、${e.from}で昇級規定（${rule ? rule.label : '入賞'}）を満たす成績は記録上は確認できません。非公認大会など、このデータにない大会での昇級の可能性があります${gap}`;
+                };
+                promoParts.push(pr.events.map(evText).join('。'));
+                // 規定を満たした最初の成績までにかかった期間（記録の最初の級は、それ以前の出場が分からないので除く）
+                const timed = pr.events.filter(e => e.monthsToQualify !== undefined && !e.isBase && !e.skipped);
+                if (timed.length >= 2) {
+                    const avg = rMean(timed.map(e => e.monthsToQualify));
+                    const avgE = rMean(timed.map(e => e.entriesToQualify));
+                    flags.promoAvg = avg;
+                    const pace = avg <= 4 ? 'かなり速いペース' : avg <= 9 ? '速めのペース' : avg <= 18 ? '標準的なペース' : 'じっくり着実なペース';
+                    promoParts.push(`各級で昇級規定を満たすまでは平均約${Math.max(1, Math.round(avg))}か月（約${avgE.toFixed(1)}大会）で、${pace}です`);
                 }
-            });
-            if (promos.length) {
-                const avg = rMean(promos.map(p => p.months));
-                flags.promoAvg = avg;
-                const chain = promos.map(p => `${p.from}から${p.to}まで約${p.months}か月`).join('、');
-                let tailText;
-                if (promos.length >= 2) {
-                    // 2回以上の昇級が見えるときだけ、ペースを評価する
-                    const pace = avg <= 6 ? 'かなり速いペース' : avg <= 12 ? '速めのペース' : avg <= 24 ? '標準的なペース' : 'じっくり着実なペース';
-                    tailText = `（平均約${Math.round(avg)}か月）。${pace}です。`;
-                } else {
-                    tailText = promos[0].months <= 6 ? '。短い期間での昇級です。' : promos[0].months >= 24 ? '。じっくり力をつけての昇級です。' : '。';
-                }
-                out.lines.push({ tag: '昇級', text: `${chain}で昇級しています${tailText}` });
+                out.caveats.push('昇級は、昇級規定（E・D級はベスト4以上、C級は準優勝以上、B級は優勝または準優勝2回）を満たす成績が記録にあるかで見ています。非公認大会での昇級や、このデータにない大会は反映できません。初段〜参段は過去2年度の成績で申請できるため、規定を満たしてから上の級に出るまで間が空くこともあります');
+                if (pr.events[0].isBase) out.caveats.push(`${pr.baseClass}は記録上の最初の級のため、それ以前の出場は分からず、その級での期間は評価に含めていません`);
+            }
+            if (pr.pending) {
+                const c = pr.pending.check;
+                promoParts.push(`${pr.pending.cls}で${rYM(getEventKey(c.rec))}に${rPlaceWord(c.p)}${c.rec.rank || !c.rec.rankEst ? '' : '（推定）'}となっており、昇級規定を満たしている可能性があります。ただし、昇級済みかどうかはこのデータからは分かりません`);
+            }
+            if (promoParts.length) {
+                out.lines.push({ tag: '昇級', text: promoParts.join('。') + '。' });
             } else if (dated.length >= 3) {
                 const span = rMonthIdx(getEventKey(dated[dated.length - 1])) - rMonthIdx(getEventKey(dated[0]));
                 if (span >= 12) out.lines.push({ tag: '昇級', text: `${span >= 24 ? Math.round(span / 12) + '年' : span + 'か月'}の間に${dated.length}大会へ出場し、${latestRec.playerClass}で経験を積んでいます。` });
@@ -1145,11 +1246,15 @@
             }
 
             // --- 安定感（大会ごとの勝ち数） ---
-            const winsList = koRecs.map(r => winLossCounts(r).w);
+            // 級によって回戦数や相手の強さが違うので、直近の級だけで3大会以上あるときは、その級で見る
+            const inLatestCls = koRecs.filter(r => r.playerClass === latestRec.playerClass);
+            const stabRecs = (inLatestCls.length >= 3 && inLatestCls.length < koRecs.length) ? inLatestCls : koRecs;
+            const stabScope = stabRecs === koRecs ? '' : `${latestRec.playerClass}では`;
+            const winsList = stabRecs.map(r => winLossCounts(r).w);
             if (winsList.length >= 3) {
                 const first = winsList.filter(w => w >= 1).length;
                 const deep = winsList.filter(w => w >= 3).length;
-                const parts = [`${winsList.length}大会中、${first}大会で初戦を突破し、${deep}大会で3勝以上しています`];
+                const parts = [`${stabScope}${winsList.length}大会中、${first}大会で初戦を突破し、${deep}大会で3勝以上しています`];
                 if (winsList.length >= 4) {
                     const sd = rStd(winsList);
                     flags.sd = sd;
@@ -1163,7 +1268,7 @@
             const sure = recs.length >= 2 && games >= 10;     // 全体の傾向を言えるだけのデータがある
             const enough = games >= 8;                         // 個別の特徴を言えるだけのデータがある
             out.type =
-                (sure && flags.trend === 'up' && flags.promoAvg !== undefined && flags.promoAvg <= 12) ? '成長著しい上昇型'
+                (sure && (flags.trend === 'up' || flags.trend === 'upClass') && flags.promoAvg !== undefined && flags.promoAvg <= 9) ? '成長著しい上昇型'
                     : (sure && avgW >= 2.5 && flags.sd !== undefined && flags.sd <= 1.0) ? '安定して勝ち上がる実力派'
                         : (enough && flags.closeShare !== undefined && flags.closeShare >= 0.5) ? '接戦に強い粘り型'
                             : (enough && flags.avgWin !== undefined && flags.avgWin >= 9) ? '大差で勝ち切る攻撃型'
@@ -3047,7 +3152,7 @@ async function importFiles(initialFiles) {
             rbtn.type = 'button';
             rbtn.addEventListener('click', () => { reportPlayerKey = pkey; reportNote = ''; renderPlayerSummary(st, filtered); });
             rbar.appendChild(rbtn);
-            if (reportPlayerKey !== pkey) rbar.appendChild(el('span', 'text-[11px] text-stone-500', '勝ち数・昇級のペース・枚数差・対戦相手の強さから、この選手の特徴を数行にまとめます'));
+            if (reportPlayerKey !== pkey) rbar.appendChild(el('span', 'text-[11px] text-stone-500', '勝ち数・昇級の経過・枚数差・対戦相手の強さから、この選手の特徴を数行にまとめます'));
             card.appendChild(rbar);
             if (reportPlayerKey === pkey) card.appendChild(buildReportBox(nameHits, st, filtered));
 
