@@ -246,7 +246,7 @@
             <div class="mb-5 bg-white p-4 rounded-xl border-2 border-stone-200 shadow-sm">
                 <label for="searchInput" class="block text-xs font-bold text-stone-700 mb-1.5 font-karuta">選手名・所属会・大会名で検索</label>
                 <div class="flex gap-2">
-                    <input type="text" id="searchInput" 
+                    <input type="text" id="searchInput" placeholder="例：第8回 新潟大会（スペースで区切ると、すべてを含むものを検索）"
                            class="flex-1 rounded-lg border-stone-300 shadow-sm focus:border-amber-600 focus:ring-amber-600 border p-2.5 text-base bg-amber-50/20">
                     <button id="searchButton" class="bg-amber-700 hover:bg-amber-800 text-amber-50 font-bold py-2.5 px-5 rounded-lg transition text-sm shadow">
                         検索
@@ -254,8 +254,16 @@
                 </div>
                 
                 <div class="mt-3.5 flex gap-2 text-sm items-center justify-between flex-wrap pt-2 border-t border-stone-100">
-                    <div class="flex items-center gap-1.5">
-                        <label for="classFilter" class="text-xs font-bold text-stone-600">階級:</label>
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <label for="perfFilter" class="text-xs font-bold text-stone-600">成績:</label>
+                        <select id="perfFilter" class="rounded-md border-stone-300 p-1.5 border text-xs bg-stone-50 font-medium">
+                            <option value="">すべて</option>
+                            <option value="champion">優勝</option>
+                            <option value="podium">入賞（3位以内）</option>
+                            <option value="unbeaten">全勝</option>
+                            <option value="wins3">3勝以上</option>
+                        </select>
+                        <label for="classFilter" class="text-xs font-bold text-stone-600 ml-2">階級:</label>
                         <select id="classFilter" class="rounded-md border-stone-300 p-1.5 border text-xs bg-stone-50 font-medium">
                             <option value="all">全階級</option>
                             <option value="A級">A級</option>
@@ -289,21 +297,29 @@
                     <label class="flex items-center gap-1.5 font-bold text-stone-600">大会:
                         <select id="tournamentFilter" class="rounded-md border-stone-300 p-1.5 border text-xs bg-stone-50 font-medium" style="max-width:11rem"><option value="">すべて</option></select>
                     </label>
-                    <label class="flex items-center gap-1.5 font-bold text-stone-600">成績:
-                        <select id="perfFilter" class="rounded-md border-stone-300 p-1.5 border text-xs bg-stone-50 font-medium">
-                            <option value="">すべて</option>
-                            <option value="champion">優勝</option>
-                            <option value="podium">入賞（3位以内）</option>
-                            <option value="unbeaten">全勝</option>
-                            <option value="wins3">3勝以上</option>
-                        </select>
-                    </label>
                     <label class="flex items-center gap-1.5 font-bold text-stone-600 cursor-pointer">
                         <input type="checkbox" id="groupToggle"> 大会ごとにまとめる
                     </label>
                     <span class="text-[10px] text-stone-400 w-full">※ 優勝・入賞は、順位が記録されている大会が対象です（記録がない大会は、勝ち数から優勝・準優勝・3位を推定したものを含みます）。</span>
                 </div>
             </div>
+
+            <!-- 勝率予測 -->
+            <details id="predictCard" class="mb-5 bg-white rounded-xl border-2 border-stone-200 shadow-sm">
+                <summary class="cursor-pointer select-none p-4 text-sm font-bold text-stone-800 font-karuta">⚔️ 二人の勝率を予測する</summary>
+                <div class="px-4 pb-4">
+                    <p class="text-[11px] text-stone-500 mb-2 leading-relaxed">二人の選手名を入れると、これまでの全大会の結果（対戦相手の強さ・級・直近の調子・枚数差・直接対決）から、1試合で当たったときの勝率を予測します。</p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input id="predInputA" type="text" placeholder="選手A（例：山田太郎）" class="w-full rounded-md border border-stone-300 p-2 text-sm bg-stone-50">
+                        <input id="predInputB" type="text" placeholder="選手B（例：佐藤花子）" class="w-full rounded-md border border-stone-300 p-2 text-sm bg-stone-50">
+                    </div>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                        <button id="predRunBtn" type="button" class="bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-lg px-4 py-2">予測する</button>
+                        <span id="predStatus" class="text-xs text-stone-500"></span>
+                    </div>
+                    <div id="predResult" class="mt-3"></div>
+                </div>
+            </details>
 
             <!-- Results Section -->
             <div>
@@ -1282,7 +1298,167 @@
             if (out.lines.length > 7) out.lines = out.lines.slice(0, 7);
             return out;
         }
-        // ===== END PURE =====
+                // ===== 二人の勝率予測 =====
+        // 考え方：全試合（二人の記録＋読み込み済みの対戦相手の記録）から、「対戦相手の強さ」を考慮した強さ（Bradley-Terry型のレーティング）を求める。
+        //   ・新しい試合ほど重く見る（半減期2年）／枚数差が大きい試合はやや重く見る
+        //   ・試合が少ない選手は、出場している級（A級ほど強い）を手がかりにした値に近づける
+        //   ・二人の直接対決は、小さく上乗せする
+        //   ・試合が少ないほど50%に近づけ、予測の幅も示す
+        const PRED_CLASS_PRIOR = { 'E級': -1.2, 'D級': -0.6, 'C級': 0, 'B級': 0.6, 'A級': 1.4 };   // 級ごとの強さの目安（対数オッズ）
+        const PRED_PRIOR_SD = 0.6;   // 小さいほど、試合が少ない選手の強さを級の目安に近づける（模擬データでの検証で調整）
+        const PRED_HALF_LIFE_MONTHS = 24;
+        const PRED_ELO_PER_LOGIT = 400 / Math.LN10;
+        const predSigmoid = (x) => 1 / (1 + Math.exp(-x));
+        const predElo = (r) => Math.round(1500 + r * PRED_ELO_PER_LOGIT);
+        const predNowKey = () => { const d = new Date(); return d.getFullYear() * 100 + d.getMonth() + 1; };
+
+        // 記録から「試合」の一覧を作る（同じ試合が両方の選手の記録にあるときは1つにまとめる）
+        function predBuildMatches(records, nowKey) {
+            const nowIdx = rMonthIdx(nowKey);
+            const seen = new Set(), list = [];
+            const tid = (r) => r.sourceFile ? `${r.sourceFile}|${r.sheetName || ''}` : `${r.tournamentName || ''}|${getEventKey(r)}|${r.playerClass || ''}`;
+            records.forEach(r => {
+                const a = normForSearch(r.playerName);
+                if (!a) return;
+                const key = getEventKey(r);
+                (r.matches || []).forEach(m => {
+                    if (m.winLoss !== 'win' && m.winLoss !== 'loss') return;
+                    if (!isSearchableName(m.opponent)) return;
+                    const b = normForSearch(m.opponent);
+                    if (!b || b === a) return;
+                    const pair = a < b ? a + '\u0001' + b : b + '\u0001' + a;
+                    const dk = `${tid(r)}|${m.round || ''}|${pair}`;
+                    if (seen.has(dk)) return;
+                    seen.add(dk);
+                    const margin = rNum(m.margin);
+                    const ageM = key > 0 ? Math.max(0, nowIdx - rMonthIdx(key)) : 36;   // 日付が分からない試合は3年前扱い
+                    const mf = margin && margin > 0 ? 0.85 + 0.3 * Math.min(1, margin / 15) : 1;
+                    list.push({
+                        a, b, y: m.winLoss === 'win' ? 1 : 0, key, ageM, cls: r.playerClass, margin: margin && margin > 0 ? margin : null,
+                        round: m.round || '', tournament: r.tournamentName || '', date: r.date || '',
+                        w: Math.max(0.2, Math.pow(0.5, ageM / PRED_HALF_LIFE_MONTHS)) * mf
+                    });
+                });
+            });
+            return list;
+        }
+
+        // 全試合からレーティングを求める。戻り値：Map(選手キー → { r（強さ）, v（不確かさ）, n（試合数）})
+        function predFitRatings(matches) {
+            const players = new Map();
+            const get = (k) => { let p = players.get(k); if (!p) players.set(k, p = { k, ps: 0, ws: 0, n: 0, adj: [], r: 0, h: 1, mu: 0 }); return p; };
+            matches.forEach(m => {
+                const pa = get(m.a), pb = get(m.b);
+                const pr = PRED_CLASS_PRIOR[m.cls];
+                if (pr !== undefined) { pa.ps += m.w * pr; pa.ws += m.w; pb.ps += m.w * pr; pb.ws += m.w; }   // 同じ大会・同じ級の相手なので、同じ級の目安を使う
+                pa.n++; pb.n++;
+                pa.adj.push({ opp: pb, y: m.y, w: m.w });
+                pb.adj.push({ opp: pa, y: 1 - m.y, w: m.w });
+            });
+            const prec = 1 / (PRED_PRIOR_SD * PRED_PRIOR_SD);
+            players.forEach(p => { p.mu = p.ws > 0 ? p.ps / p.ws : 0; p.r = p.mu; });
+            for (let it = 0; it < 80; it++) {
+                let maxStep = 0;
+                players.forEach(p => {
+                    let g = (p.r - p.mu) * prec, h = prec;
+                    p.adj.forEach(e => {
+                        const pw = predSigmoid(p.r - e.opp.r);
+                        g -= e.w * (e.y - pw);
+                        h += e.w * pw * (1 - pw);
+                    });
+                    const step = g / h;
+                    p.r = Math.max(-6, Math.min(6, p.r - step));
+                    p.h = h;
+                    if (Math.abs(step) > maxStep) maxStep = Math.abs(step);
+                });
+                if (maxStep < 1e-5) break;
+            }
+            return players;
+        }
+
+        // 二人の勝率を予測する。recsA・recsB：それぞれの選手の記録／pool：読み込み済みの他の記録（対戦相手など）
+        function predictMatchup(recsA, recsB, pool, opts) {
+            const nowKey = opts.nowKey || predNowKey();
+            const nowIdx = rMonthIdx(nowKey);
+            const kA = opts.keyA, kB = opts.keyB, nameA = opts.nameA, nameB = opts.nameB;
+            const byId = new Map();
+            [].concat(pool || [], recsA, recsB).forEach((r, i) => byId.set(r.id !== undefined ? r.id : 'x' + i, r));
+            const matches = predBuildMatches(Array.from(byId.values()), nowKey);
+            const players = predFitRatings(matches);
+            const pa = players.get(kA), pb = players.get(kB);
+            if (!pa || !pb) return { ok: false, reason: !pa && !pb ? '二人とも試合の記録がありません' : `${!pa ? nameA : nameB}の試合の記録がありません` };
+
+            // 直接対決
+            const h2hList = matches.filter(m => (m.a === kA && m.b === kB) || (m.a === kB && m.b === kA))
+                .map(m => ({ yA: m.a === kA ? m.y : 1 - m.y, margin: m.margin, round: m.round, tournament: m.tournament, date: m.date, key: m.key }))
+                .sort((x, y) => y.key - x.key);
+            const wA = h2hList.filter(x => x.yA === 1).length, wB = h2hList.length - wA;
+            const h2hAdj = h2hList.length ? 0.5 * Math.log((wA + 0.5) / (wB + 0.5)) * (h2hList.length / (h2hList.length + 4)) : 0;
+
+            const d = pa.r - pb.r + h2hAdj;
+            const vA = 1 / pa.h, vB = 1 / pb.h, v = vA + vB;
+            const sd = Math.sqrt(v);
+            const pA = predSigmoid(d / Math.sqrt(1 + Math.PI * v / 8));
+            const lo = predSigmoid(d - 1.28 * sd), hi = predSigmoid(d + 1.28 * sd);
+            const confidence = sd < 0.5 ? 'high' : sd < 0.8 ? 'mid' : 'low';
+
+            const statsOf = (k, recs, p) => {
+                const mine = matches.filter(m => m.a === k || m.b === k).map(m => m.a === k
+                    ? { y: m.y, opp: m.b, margin: m.margin, ageM: m.ageM, key: m.key }
+                    : { y: 1 - m.y, opp: m.a, margin: m.margin, ageM: m.ageM, key: m.key });
+                const n = mine.length, wins = mine.filter(x => x.y === 1).length;
+                const last = mine.filter(x => x.key > 0 && x.ageM <= 12);
+                const signed = mine.filter(x => x.margin).map(x => x.y === 1 ? x.margin : -x.margin);
+                const oppR = mine.map(x => players.get(x.opp)).filter(Boolean);
+                const informative = oppR.filter(o => o.n >= 3).length;
+                const dated = recs.filter(r => getEventKey(r) > 0).sort((x, y) => getEventKey(y) - getEventKey(x));
+                const places = recs.map(r => placeOf(r)).filter(x => x !== null);
+                const lvls = recs.map(r => CLASS_LEVEL[r.playerClass] || 0);
+                return {
+                    rating: predElo(p.r), n, wins, rate: n ? wins / n : null,
+                    n12: last.length, rate12: last.length ? last.filter(x => x.y === 1).length / last.length : null,
+                    avgMargin: signed.length >= 3 ? rMean(signed) : null,
+                    avgOppRating: oppR.length ? predElo(rMean(oppR.map(o => o.r))) : null,
+                    oppCoverage: mine.length ? informative / mine.length : 0,
+                    latestClass: dated.length ? dated[0].playerClass : (recs[0] ? recs[0].playerClass : ''),
+                    topClass: Object.keys(CLASS_LEVEL).find(c => CLASS_LEVEL[c] === Math.max(0, ...lvls)) || '',
+                    entries: recs.length, titles: places.filter(x => x === 1).length, podiums: places.filter(x => x <= 3).length,
+                    multiSociety: new Set(recs.map(r => normForSearch(r.society)).filter(Boolean)).size > 1
+                };
+            };
+            const A = statsOf(kA, recsA, pa), B = statsOf(kB, recsB, pb);
+
+            // 判断材料（文章）
+            const reasons = [];
+            const diffR = A.rating - B.rating;
+            reasons.push(Math.abs(diffR) < 25
+                ? `対戦相手の強さを考慮した実力指標（レーティング）は、${nameA} ${A.rating}、${nameB} ${B.rating} でほぼ互角です。`
+                : `対戦相手の強さを考慮した実力指標（レーティング）は、${nameA} ${A.rating}、${nameB} ${B.rating} で、${diffR > 0 ? nameA : nameB}が${Math.abs(diffR)}ポイント上です。`);
+            if (A.latestClass && B.latestClass) {
+                reasons.push(A.latestClass === B.latestClass
+                    ? `直近の出場級は、どちらも${A.latestClass}です。`
+                    : `直近の出場級は、${nameA}が${A.latestClass}、${nameB}が${B.latestClass}です。級が違う二人は大会では当たらないため、級の目安（上の級ほど強い）を使った推定になります。`);
+            }
+            if (h2hList.length) {
+                reasons.push(`直接対決は${nameA}の${wA}勝${wB}敗（${h2hList.length}試合）です。${h2hList.length < 3 ? '試合数が少ないため、上乗せはわずかです。' : '勝敗の偏りを、小さく上乗せしています。'}`);
+            } else {
+                reasons.push('二人の直接対決の記録はありません（共通の相手との成績などから推定しています）。');
+            }
+            if (A.n12 >= 3 && B.n12 >= 3) {
+                reasons.push(`直近1年の勝率は、${nameA} ${Math.round(A.rate12 * 100)}%（${A.n12}試合）、${nameB} ${Math.round(B.rate12 * 100)}%（${B.n12}試合）です。`);
+            } else if (A.n12 < 3 || B.n12 < 3) {
+                reasons.push('直近1年の試合が少ない選手がいるため、古い試合の成績も使っています（新しい試合ほど重く見ています）。');
+            }
+            if (A.avgMargin !== null && B.avgMargin !== null) {
+                reasons.push(`1試合あたりの平均枚数差（勝ちを＋、負けを－）は、${nameA} ${A.avgMargin >= 0 ? '+' : ''}${A.avgMargin.toFixed(1)}枚、${nameB} ${B.avgMargin >= 0 ? '+' : ''}${B.avgMargin.toFixed(1)}枚です。`);
+            }
+            return {
+                ok: true, nameA, nameB, pA, lo, hi, sd, confidence, h2hAdj, h2h: { wA, wB, list: h2hList }, A, B,
+                reasons, totalMatches: matches.length
+            };
+        }
+
+// ===== END PURE =====
         const fileRegId = (key) => 'file__' + String(key).replace(/[\/\\\s.#\[\]?]+/g, '_');
 
         // ===== 書き込み・削除を「サイズを見積もって分割」して実行する =====
@@ -2805,22 +2981,29 @@ async function importFiles(initialFiles) {
 
         const currentFilters = () => ({ cls: classFilter.value, year: yearFilter.value, tournament: tournamentFilter.value, perf: perfFilter.value });
 
-        function matchesSearch(record, q) {
-            return normForSearch(record.playerName).includes(q) ||
-                normForSearch(record.kana).includes(q) ||
-                normForSearch(record.society).includes(q) ||
-                normForSearch(record.tournamentName).includes(q);
+        // 検索語をスペース（半角・全角）で区切った語に分ける。空白を除いた形にそろえ、重複は除く
+        function splitSearchTerms(raw) {
+            const terms = String(raw || '').normalize('NFKC').split(/\s+/).map(normForSearch).filter(Boolean);
+            return Array.from(new Set(terms));
+        }
+        // すべての語が、名前・ふりがな・所属・大会名のどれかに含まれていれば一致（例：「第8回 新潟大会」は「第8回全国競技かるた新潟大会」に一致）
+        function matchesSearch(record, terms) {
+            const fields = [record.playerName, record.kana, record.society, record.tournamentName].map(normForSearch);
+            return terms.every(t => fields.some(f => f.includes(t)));
         }
 
         async function performSearch() {
             const rawQuery = searchInput.value.trim();
             const q = normForSearch(rawQuery);
-            if (!q) return;
+            const terms = splitSearchTerms(rawQuery);
+            if (!q || !terms.length) return;
+            // クラウド側の絞り込みには、いちばん長い語（絞り込みの効きがよい）を使い、残りの語は取得後に確認する
+            const keyTerm = terms.reduce((a, b) => Array.from(b).length > Array.from(a).length ? b : a, terms[0]);
             lastSearchQuery = rawQuery;
             reportPlayerKey = null; reportNote = '';   // 新しい検索では、レポートは作り直し
             if (!pendingFilters) { yearFilter.value = ''; tournamentFilter.value = ''; }   // 年・大会は、検索結果ごとに選び直す
 
-            searchState = { q, rawQuery, grams: pickGramVariants(q), cursor: null, hasMore: false, results: [] };
+            searchState = { q, terms, rawQuery, grams: pickGramVariants(keyTerm), cursor: null, hasMore: false, results: [] };
             initialMessage.classList.add('hidden');
             resultsContainer.innerHTML = '';
             emptyMessage.classList.add('hidden');
@@ -2830,6 +3013,19 @@ async function importFiles(initialFiles) {
             copyLinkBtn.classList.add('hidden');
             resultsHeader.querySelector('span').textContent = `「${rawQuery}」の検索結果`;
             await loadSearchPage();
+            await autoLoadForPerf();
+        }
+
+        // 成績（優勝・入賞など）やスペース区切りの複数の語で絞っているときは、最初の1ページに該当がないことがあるので、続きも自動で読み込む
+        const PERF_AUTOLOAD_MAX_PAGES = 10;   // 読み取り量の上限（これを超えるときは「もっと見る」で続ける）
+        async function autoLoadForPerf() {
+            let pages = 0;
+            while ((perfFilter.value || (searchState && searchState.terms.length > 1)) && searchState && searchState.hasMore && pages < PERF_AUTOLOAD_MAX_PAGES) {
+                const st = searchState, before = st.cursor;
+                await loadSearchPage();
+                pages++;
+                if (st !== searchState || st.cursor === before) break;   // 新しい検索が始まった／進まなかった（失敗）
+            }
         }
 
         // 検索結果を SEARCH_PAGE_SIZE 件ずつ取得する（最初の検索・「もっと見る」共通）
@@ -2880,7 +3076,7 @@ async function importFiles(initialFiles) {
 
             candidates.forEach(r => {
                 recordStore.set(r.id, r);
-                if (matchesSearch(r, st.q)) st.results.push(r);
+                if (matchesSearch(r, st.terms)) st.results.push(r);
             });
             renderSearchState(st);
             syncUrl();
@@ -3082,7 +3278,7 @@ async function importFiles(initialFiles) {
         function renderPlayerSummary(st, filtered) {
             playerSummaryEl.innerHTML = '';
             // 検索語が「選手名（またはふりがな）」に当てはまる記録だけを対象にする
-            const nameHits = filtered.filter(r => normForSearch(r.playerName).includes(st.q) || normForSearch(r.kana).includes(st.q));
+            const nameHits = filtered.filter(r => st.terms.every(t => normForSearch(r.playerName).includes(t) || normForSearch(r.kana).includes(t)));
             const players = listPlayers(nameHits);
             if (players.length === 0) { playerSummaryEl.classList.add('hidden'); return; }
             playerSummaryEl.classList.remove('hidden');
@@ -3152,6 +3348,18 @@ async function importFiles(initialFiles) {
             rbtn.type = 'button';
             rbtn.addEventListener('click', () => { reportPlayerKey = pkey; reportNote = ''; renderPlayerSummary(st, filtered); });
             rbar.appendChild(rbtn);
+            const pbtn = el('button', 'bg-white hover:bg-amber-50 border border-amber-600 text-amber-900 text-xs font-bold rounded-lg px-3 py-1.5', '⚔️ 勝率予測の選手にする');
+            pbtn.type = 'button';
+            pbtn.addEventListener('click', () => {
+                // 1人目は選手A、すでにAが入っていて別の人ならBに入れる
+                const nm = players[0].name;
+                if (predInputA.value.trim() && normForSearch(predInputA.value) !== normForSearch(nm) && !predInputB.value.trim()) predInputB.value = nm;
+                else predInputA.value = nm;
+                predictCard.open = true;
+                predictCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                (predInputB.value.trim() ? predInputA : predInputB).focus({ preventScroll: true });
+            });
+            rbar.appendChild(pbtn);
             if (reportPlayerKey !== pkey) rbar.appendChild(el('span', 'text-[11px] text-stone-500', '勝ち数・昇級の経過・枚数差・対戦相手の強さから、この選手の特徴を数行にまとめます'));
             card.appendChild(rbar);
             if (reportPlayerKey === pkey) card.appendChild(buildReportBox(nameHits, st, filtered));
@@ -3164,6 +3372,252 @@ async function importFiles(initialFiles) {
             if (notes.length) card.appendChild(el('p', 'text-[10px] text-stone-400 mt-2', '※ ' + notes.join(' ／ ')));
             playerSummaryEl.appendChild(card);
         }
+
+        // ===== 二人の勝率予測（画面） =====
+        const predictCard = document.getElementById('predictCard');
+        const predInputA = document.getElementById('predInputA');
+        const predInputB = document.getElementById('predInputB');
+        const predRunBtn = document.getElementById('predRunBtn');
+        const predStatus = document.getElementById('predStatus');
+        const predResult = document.getElementById('predResult');
+        let predBusy = false;
+        let predCtx = null;   // { A: { input, cands, chosen, recs, complete }, B: {...}, result, note }
+
+        const predNameHit = (r, terms) => terms.every(t => normForSearch(r.playerName).includes(t) || normForSearch(r.kana).includes(t));
+
+        // 名前（スペース区切り可）に当てはまる記録を、最大 maxPages ページ分取得する（取得した記録は recordStore にも入れる）
+        async function predFetchByTerms(rawInput, maxPages) {
+            const terms = splitSearchTerms(rawInput);
+            if (!terms.length) return { records: [], complete: true };
+            if (!isCloudConnected) return { records: appDatabase.filter(r => predNameHit(r, terms)), complete: true };
+            const keyTerm = terms.reduce((a, b) => Array.from(b).length > Array.from(a).length ? b : a, terms[0]);
+            const grams = pickGramVariants(keyTerm);
+            let cursor = null, complete = false;
+            const out = [];
+            for (let page = 0; page < maxPages; page++) {
+                const conds = [grams.length > 1 ? where('searchKeys', 'array-contains-any', grams) : where('searchKeys', 'array-contains', grams[0])];
+                if (cursor) conds.push(startAfter(cursor));
+                conds.push(limit(SEARCH_PAGE_SIZE));
+                const snap = await getDocs(fsQuery(recordsColRef, ...conds));
+                trackUsage('reads', Math.max(1, snap.size));
+                snap.docs.forEach(d => {
+                    const r = { id: d.id, ...d.data() };
+                    recordStore.set(r.id, r);
+                    if (predNameHit(r, terms)) out.push(r);
+                });
+                if (snap.docs.length) cursor = snap.docs[snap.docs.length - 1];
+                if (snap.size < SEARCH_PAGE_SIZE) { complete = true; break; }
+            }
+            return { records: out, complete };
+        }
+        async function predFetchPlayerAll(c) {
+            const r = await predFetchByTerms(c.name, 12);
+            return { recs: r.records.filter(x => normForSearch(x.playerName) === c.key), complete: r.complete };
+        }
+        function predPick(cands, input) {
+            const nk = normForSearch(input);
+            const exact = cands.filter(c => c.key === nk);
+            if (exact.length === 1) return exact[0];
+            if (cands.length === 1) return cands[0];
+            return null;
+        }
+
+        async function predGuard(fn) {
+            if (predBusy) return;
+            predBusy = true; predRunBtn.disabled = true;
+            try { await fn(); }
+            catch (e) { console.error('prediction error:', e); predStatus.textContent = '取得に失敗しました。時間をおいて、もう一度お試しください。'; }
+            finally { predBusy = false; predRunBtn.disabled = false; }
+        }
+
+        async function runPrediction() {
+            const inA = predInputA.value.trim(), inB = predInputB.value.trim();
+            if (!inA || !inB) { predStatus.textContent = '二人の名前を入力してください'; return; }
+            if (normForSearch(inA) === normForSearch(inB)) { predStatus.textContent = '別々の二人の名前を入力してください'; return; }
+            await predGuard(async () => {
+                predResult.innerHTML = '';
+                predStatus.textContent = '選手を探しています…';
+                const [ra, rb] = await Promise.all([predFetchByTerms(inA, 3), predFetchByTerms(inB, 3)]);
+                predCtx = { A: { input: inA, cands: listPlayers(ra.records), chosen: null }, B: { input: inB, cands: listPlayers(rb.records), chosen: null }, result: null, note: '' };
+                ['A', 'B'].forEach(s => { predCtx[s].chosen = predPick(predCtx[s].cands, predCtx[s].input); });
+                await predContinue();
+            });
+        }
+
+        async function predContinue() {
+            const ctx = predCtx;
+            for (const s of ['A', 'B']) {
+                if (!ctx[s].cands.length) { predStatus.textContent = `「${ctx[s].input}」に当てはまる選手が見つかりません。表記を変えて試してください`; predResult.innerHTML = ''; return; }
+            }
+            if (!ctx.A.chosen || !ctx.B.chosen) { renderPredChoices(); predStatus.textContent = '同じ名前に当てはまる選手が複数います。選んでください'; return; }
+            if (ctx.A.chosen.key === ctx.B.chosen.key) { predStatus.textContent = '同じ選手が選ばれています。別々の二人を指定してください'; predResult.innerHTML = ''; return; }
+            predStatus.textContent = '二人の全記録を読み込んでいます…';
+            const [fa, fb] = await Promise.all([predFetchPlayerAll(ctx.A.chosen), predFetchPlayerAll(ctx.B.chosen)]);
+            ctx.A.recs = fa.recs; ctx.A.complete = fa.complete;
+            ctx.B.recs = fb.recs; ctx.B.complete = fb.complete;
+            predCompute();
+        }
+
+        function predCompute() {
+            const ctx = predCtx;
+            const pool = isCloudConnected ? Array.from(recordStore.values()) : appDatabase;
+            ctx.result = predictMatchup(ctx.A.recs, ctx.B.recs, pool, {
+                keyA: ctx.A.chosen.key, keyB: ctx.B.chosen.key, nameA: ctx.A.chosen.name, nameB: ctx.B.chosen.name, nowKey: predNowKey()
+            });
+            predStatus.textContent = '';
+            renderPredResult();
+        }
+
+        // 同じ名前に当てはまる選手が複数いるとき、選んでもらう
+        function renderPredChoices() {
+            predResult.innerHTML = '';
+            ['A', 'B'].forEach(s => {
+                const side = predCtx[s];
+                if (side.chosen) return;
+                const box = el('div', 'bg-amber-50 border border-amber-300 rounded-xl p-3 mb-2');
+                box.appendChild(el('p', 'text-xs font-bold text-amber-900 mb-2', `選手${s}「${side.input}」に当てはまる選手を選んでください`));
+                const chips = el('div', 'flex flex-wrap gap-1.5');
+                side.cands.slice(0, 10).forEach(pl => {
+                    const soc = Array.from(pl.societies)[0] || '所属なし';
+                    const b = el('button', 'text-xs bg-white hover:bg-amber-100 border border-amber-400 text-amber-900 font-bold rounded-full px-3 py-1', `${pl.name}（${soc}・${pl.count}件）`);
+                    b.type = 'button';
+                    b.addEventListener('click', () => predGuard(async () => { side.chosen = pl; await predContinue(); }));
+                    chips.appendChild(b);
+                });
+                box.appendChild(chips);
+                if (side.cands.length > 10) box.appendChild(el('p', 'text-[11px] text-stone-500 mt-1.5', `…ほか${side.cands.length - 10}人（名前をもう少し詳しく入力すると絞り込めます）`));
+                predResult.appendChild(box);
+            });
+        }
+
+        // 追加で調べる対戦相手（二人の相手のうち、まだ記録を読み込んでいない人。新しい大会の相手から）
+        function predOpponentsToFetch() {
+            const have = new Map();
+            recordStore.forEach(r => { const k = normForSearch(r.playerName); have.set(k, (have.get(k) || 0) + 1); });
+            const skip = new Set([predCtx.A.chosen.key, predCtx.B.chosen.key]);
+            const found = new Map();
+            [predCtx.A.recs, predCtx.B.recs].forEach(rs => rs.forEach(r => (r.matches || []).forEach(m => {
+                if (!isSearchableName(m.opponent)) return;
+                const k = normForSearch(m.opponent);
+                if (!k || skip.has(k) || oppFetched.has(k) || (have.get(k) || 0) >= 2) return;
+                const cur = found.get(k);
+                const ek = getEventKey(r);
+                if (!cur || ek > cur.key) found.set(k, { name: m.opponent, key: ek });
+            })));
+            return Array.from(found.values()).sort((a, b) => b.key - a.key).slice(0, OPP_FETCH_MAX).map(x => x.name);
+        }
+
+        function renderPredResult() {
+            predResult.innerHTML = '';
+            const ctx = predCtx, res = ctx.result;
+            if (!res.ok) { predResult.appendChild(el('p', 'text-sm text-red-700 font-bold', res.reason + '。予測できません')); return; }
+            const pa = Math.round(res.pA * 100), pb = 100 - pa;
+            const lo = Math.round(res.lo * 100), hi = Math.round(res.hi * 100);
+            const box = el('div', 'border-2 border-amber-300 rounded-xl p-3 sm:p-4 bg-amber-50/40');
+
+            // 勝率
+            const head = el('div', 'flex items-end justify-between gap-3');
+            const side = (name, pct, color, align) => {
+                const d = el('div', 'min-w-0 ' + align);
+                d.appendChild(el('p', 'text-xs font-bold text-stone-600 break-all', name));
+                d.appendChild(el('p', `text-3xl font-bold leading-none ${color}`, `${pct}%`));
+                return d;
+            };
+            head.appendChild(side(res.nameA, pa, 'text-red-700', 'text-left'));
+            head.appendChild(el('span', 'text-xs font-bold text-stone-400 pb-1', '勝率予測'));
+            head.appendChild(side(res.nameB, pb, 'text-slate-600', 'text-right'));
+            box.appendChild(head);
+            const bar = el('div', 'flex h-3 rounded-full overflow-hidden mt-2 bg-stone-200');
+            const segA = el('div', 'bg-red-700'); segA.style.width = pa + '%';
+            const segB = el('div', 'bg-slate-500'); segB.style.width = pb + '%';
+            bar.appendChild(segA); bar.appendChild(segB);
+            box.appendChild(bar);
+
+            const confMap = { high: ['確からしさ：高', 'bg-emerald-100 text-emerald-800 border-emerald-300'], mid: ['確からしさ：中', 'bg-amber-100 text-amber-800 border-amber-300'], low: ['確からしさ：低', 'bg-red-100 text-red-800 border-red-300'] };
+            const conf = el('div', 'mt-2 flex flex-wrap items-center gap-2');
+            conf.appendChild(el('span', `text-[11px] font-bold border rounded-full px-2.5 py-0.5 ${confMap[res.confidence][1]}`, confMap[res.confidence][0]));
+            conf.appendChild(el('span', 'text-[11px] text-stone-600', `${res.nameA}の勝率の目安の幅：${lo}〜${hi}%（分析に使った試合：${res.nameA} ${res.A.n}試合・${res.nameB} ${res.B.n}試合）`));
+            box.appendChild(conf);
+            if (res.confidence === 'low') box.appendChild(el('p', 'text-[11px] text-red-700 mt-1', '試合の記録が少ないため、幅の大きい予測です。参考程度にご覧ください。'));
+
+            // 比較表
+            const pct = (v) => v === null ? '—' : `${Math.round(v * 100)}%`;
+            const rowsDef = [
+                ['レーティング（相手の強さを考慮）', s => String(s.rating)],
+                ['直近の級', s => s.latestClass || '—'],
+                ['分析した試合数', s => `${s.n}試合（${s.wins}勝）`],
+                ['通算の勝率', s => pct(s.rate)],
+                ['直近1年の勝率', s => s.n12 ? `${pct(s.rate12)}（${s.n12}試合）` : '—'],
+                ['平均枚数差（勝ち＋／負け－）', s => s.avgMargin === null ? '—' : `${s.avgMargin >= 0 ? '+' : ''}${s.avgMargin.toFixed(1)}枚`],
+                ['対戦相手の平均レーティング', s => s.avgOppRating === null ? '—' : String(s.avgOppRating)],
+                ['出場・優勝・入賞', s => `${s.entries}大会・優勝${s.titles}・入賞${s.podiums}`]
+            ];
+            const tw = el('div', 'overflow-x-auto mt-3');
+            const table = el('table', 'w-full text-xs border-collapse');
+            const hd = el('tr', 'bg-amber-100/70 text-stone-700');
+            ['', res.nameA, res.nameB].forEach((t, i) => hd.appendChild(el('th', 'p-1.5 font-bold ' + (i ? 'text-center break-all' : 'text-left'), t)));
+            table.appendChild(hd);
+            rowsDef.forEach(([label, fn]) => {
+                const tr = el('tr', 'border-t border-amber-200');
+                tr.appendChild(el('td', 'p-1.5 text-stone-600 whitespace-nowrap', label));
+                tr.appendChild(el('td', 'p-1.5 text-center font-bold text-stone-800', fn(res.A)));
+                tr.appendChild(el('td', 'p-1.5 text-center font-bold text-stone-800', fn(res.B)));
+                table.appendChild(tr);
+            });
+            tw.appendChild(table);
+            box.appendChild(tw);
+
+            // 判断材料
+            const rs = el('div', 'mt-3 space-y-1');
+            rs.appendChild(el('p', 'text-[11px] font-bold text-amber-900', '予測の判断材料'));
+            res.reasons.forEach(t => {
+                const row = el('div', 'flex gap-1.5 text-[13px] leading-relaxed text-stone-800');
+                row.appendChild(el('span', 'text-amber-700', '•'));
+                row.appendChild(el('span', '', t));
+                rs.appendChild(row);
+            });
+            box.appendChild(rs);
+
+            // 直接対決
+            if (res.h2h.list.length) {
+                const hw = el('div', 'mt-3');
+                hw.appendChild(el('p', 'text-[11px] font-bold text-amber-900 mb-1', `直接対決（${res.nameA}の${res.h2h.wA}勝${res.h2h.wB}敗）`));
+                res.h2h.list.slice(0, 6).forEach(x => {
+                    const t = `${x.date || '時期不明'}　${x.tournament || ''}　${x.round || ''}　${x.yA ? res.nameA + 'の勝ち' : res.nameB + 'の勝ち'}${x.margin ? '（' + x.margin + '枚差）' : ''}`;
+                    hw.appendChild(el('p', 'text-xs text-stone-700 leading-relaxed', t));
+                });
+                if (res.h2h.list.length > 6) hw.appendChild(el('p', 'text-[11px] text-stone-400', `…ほか${res.h2h.list.length - 6}試合`));
+                box.appendChild(hw);
+            }
+
+            // 対戦相手の記録を追加で調べて精度を上げる（読み取りが増えるので、押したときだけ）
+            const lowCov = res.A.oppCoverage < 0.6 || res.B.oppCoverage < 0.6;
+            const names = isCloudConnected && lowCov ? predOpponentsToFetch() : [];
+            if (names.length) {
+                const fb = el('button', 'mt-3 text-xs font-bold bg-white hover:bg-amber-50 border border-amber-500 text-amber-900 rounded-lg px-3 py-1.5',
+                    `🔎 対戦相手の過去の成績も調べて精度を上げる（相手${names.length}人・読み取りは最大約${names.length * OPP_FETCH_LIMIT}件）`);
+                fb.type = 'button';
+                fb.addEventListener('click', () => predGuard(async () => {
+                    predStatus.textContent = '対戦相手の成績を調べています…';
+                    const r = await fetchOpponentRecords(names);
+                    ctx.note = `対戦相手${names.length}人の過去の成績を加えて計算し直しました（追加で${r.added}件の記録・読み取り約${r.reads}件）。`;
+                    predCompute();
+                }));
+                box.appendChild(fb);
+            }
+
+            const notes = [];
+            if (ctx.note) notes.push(ctx.note);
+            if (!ctx.A.complete || !ctx.B.complete) notes.push('記録が多いため、取得できた分だけで計算しています');
+            if (res.A.multiSociety || res.B.multiSociety) notes.push('所属が複数ある選手がいます（同姓同名の別の人が含まれている可能性があります）');
+            notes.push('勝ち抜き形式の大会記録から「1試合で当たったときの勝率」を推定する統計モデルです（AIは使っていません）。新しい試合・枚数差の大きい試合をやや重く見て、試合が少ないほど50%に近づけています');
+            notes.push('当日の体調・相性・非公認大会やこのデータにない大会の成績は反映できません。目安としてご覧ください');
+            box.appendChild(el('p', 'text-[10px] text-stone-400 mt-3 leading-relaxed', '※ ' + notes.join(' ／ ')));
+            predResult.appendChild(box);
+        }
+
+        predRunBtn.addEventListener('click', runPrediction);
+        [predInputA, predInputB].forEach(inp => inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); runPrediction(); } }));
 
         // ===== 画面の履歴（URLの共有・ブラウザの戻る・「前の画面に戻る」） =====
         const navBackRow = document.getElementById('navBackRow');
@@ -3304,7 +3758,12 @@ async function importFiles(initialFiles) {
         // 絞り込み・並び順・まとめ表示の切り替え（読み取りなし）
         [classFilter, yearFilter, tournamentFilter, perfFilter, groupToggle, sortOrder].forEach(ctrl => {
             ctrl.addEventListener('change', () => {
-                if (searchState) { renderSearchState(searchState); syncUrl(); }
+                if (ctrl === perfFilter) {
+                    // 検索欄に語が入っていて、まだその語で検索していなければ、成績を選んだ時点で検索する
+                    const q = searchInput.value.trim();
+                    if (q && (!searchState || searchState.rawQuery !== q)) { submitSearch(); return; }
+                }
+                if (searchState) { renderSearchState(searchState); syncUrl(); if (ctrl === perfFilter) autoLoadForPerf(); }
             });
         });
         loadMoreBtn.addEventListener('click', () => loadSearchPage());
