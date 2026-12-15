@@ -1300,14 +1300,24 @@
         }
                 // ===== 二人の勝率予測 =====
         // 考え方：全試合（二人の記録＋読み込み済みの対戦相手の記録）から、「対戦相手の強さ」を考慮した強さ（Bradley-Terry型のレーティング）を求める。
-        //   ・新しい試合ほど重く見る（半減期2年）／枚数差が大きい試合はやや重く見る
-        //   ・試合が少ない選手は、出場している級（A級ほど強い）を手がかりにした値に近づける
-        //   ・二人の直接対決は、小さく上乗せする
-        //   ・試合が少ないほど50%に近づけ、予測の幅も示す
-        const PRED_CLASS_PRIOR = { 'E級': -1.2, 'D級': -0.6, 'C級': 0, 'B級': 0.6, 'A級': 1.4 };   // 級ごとの強さの目安（対数オッズ）
-        const PRED_PRIOR_SD = 0.6;   // 小さいほど、試合が少ない選手の強さを級の目安に近づける（模擬データでの検証で調整）
-        const PRED_HALF_LIFE_MONTHS = 24;
+        //   ・新しい試合ほど重く見る／枚数差が大きい試合はやや重く見る
+        //   ・試合が少ない選手は、出場している級（A級ほど強い）を手がかりにした値に近づける。級どうしの差は、級をまたいで動いた選手の成績から学習できる
+        //   ・枚数差を勝敗の手がかりにするか、古い試合の重み、級の目安の効かせ方は、「過去の試合を、それ以前の記録だけで予想して当たるか」で自動的に調整する
+        //   ・二人の直接対決は小さく上乗せし、試合が少ないほど50%に近づけ、予測の幅も示す
+        const PRED_CLASS_PRIOR = { 'E級': -1.2, 'D級': -0.6, 'C級': 0, 'B級': 0.6, 'A級': 2.2 };   // 級ごとの強さの目安（対数オッズ）。A級は他の級とのレベル差が大きいので離してある
         const PRED_ELO_PER_LOGIT = 400 / Math.LN10;
+        const PRED_MARGIN_TAU = 6;
+        // hl：古い試合の重みの半減期（月）／sd：試合が少ない選手を級の目安に寄せる強さ（小さいほど強く寄せる）／lambda：枚数差を勝敗の手がかりにする割合／offsets：級の目安をデータで学習するか／scale：予測の強気さ
+        // 標準の設定（模擬データで、級の目安の学習と枚数差の利用が安定して効いたため、この組み合わせを標準にした）
+        const PRED_DEFAULT = { hl: 24, sd: 0.6, lambda: 0.4, offsets: true, scale: 1 };
+        // 自動調整の候補（細かく振るほど検証用の少数の試合のノイズを拾うので、意味のある違いのある少数だけ）
+        const PRED_CANDIDATES = [
+            { hl: 24, sd: 0.6, lambda: 0, offsets: false, scale: 1 },
+            { hl: 24, sd: 0.6, lambda: 0, offsets: true, scale: 1 },
+            { hl: 24, sd: 0.6, lambda: 0.4, offsets: false, scale: 1 },
+            PRED_DEFAULT,
+            { hl: 24, sd: 0.9, lambda: 0.4, offsets: true, scale: 1 }
+        ];
         const predSigmoid = (x) => 1 / (1 + Math.exp(-x));
         const predElo = (r) => Math.round(1500 + r * PRED_ELO_PER_LOGIT);
         const predNowKey = () => { const d = new Date(); return d.getFullYear() * 100 + d.getMonth() + 1; };
@@ -1331,49 +1341,125 @@
                     if (seen.has(dk)) return;
                     seen.add(dk);
                     const margin = rNum(m.margin);
-                    const ageM = key > 0 ? Math.max(0, nowIdx - rMonthIdx(key)) : 36;   // 日付が分からない試合は3年前扱い
-                    const mf = margin && margin > 0 ? 0.85 + 0.3 * Math.min(1, margin / 15) : 1;
                     list.push({
-                        a, b, y: m.winLoss === 'win' ? 1 : 0, key, ageM, cls: r.playerClass, margin: margin && margin > 0 ? margin : null,
-                        round: m.round || '', tournament: r.tournamentName || '', date: r.date || '',
-                        w: Math.max(0.2, Math.pow(0.5, ageM / PRED_HALF_LIFE_MONTHS)) * mf
+                        a, b, y: m.winLoss === 'win' ? 1 : 0, key, idx: key > 0 ? rMonthIdx(key) : nowIdx - 36,   // 日付が分からない試合は3年前扱い
+                        cls: r.playerClass, margin: margin && margin > 0 ? margin : null,
+                        round: m.round || '', tournament: r.tournamentName || '', date: r.date || ''
                     });
                 });
             });
             return list;
         }
+        function predMatchWeight(m, refIdx, hl) {
+            const age = Math.max(0, refIdx - m.idx);
+            const mf = m.margin ? 0.85 + 0.3 * Math.min(1, m.margin / 15) : 1;
+            return Math.max(0.2, Math.pow(0.5, age / hl)) * mf;
+        }
 
-        // 全試合からレーティングを求める。戻り値：Map(選手キー → { r（強さ）, v（不確かさ）, n（試合数）})
-        function predFitRatings(matches) {
+        // 全試合からレーティングを求める。戻り値：{ players: Map(選手キー → { r（強さ）, h（確かさ）, n（試合数）}), off（級ごとの強さの目安）}
+        function predFitRatings(matches, params, refIdx) {
             const players = new Map();
-            const get = (k) => { let p = players.get(k); if (!p) players.set(k, p = { k, ps: 0, ws: 0, n: 0, adj: [], r: 0, h: 1, mu: 0 }); return p; };
+            const get = (k) => { let p = players.get(k); if (!p) players.set(k, p = { k, cs: {}, n: 0, adj: [], r: 0, h: 1, mu: 0 }); return p; };
             matches.forEach(m => {
+                const w = predMatchWeight(m, refIdx, params.hl);
+                let ya = m.y;
+                if (params.lambda > 0 && m.margin) ya = (1 - params.lambda) * m.y + params.lambda * predSigmoid((m.y ? 1 : -1) * m.margin / PRED_MARGIN_TAU);
                 const pa = get(m.a), pb = get(m.b);
-                const pr = PRED_CLASS_PRIOR[m.cls];
-                if (pr !== undefined) { pa.ps += m.w * pr; pa.ws += m.w; pb.ps += m.w * pr; pb.ws += m.w; }   // 同じ大会・同じ級の相手なので、同じ級の目安を使う
+                if (PRED_CLASS_PRIOR[m.cls] !== undefined) {   // 同じ大会・同じ級の相手なので、二人とも同じ級
+                    pa.cs[m.cls] = (pa.cs[m.cls] || 0) + w;
+                    pb.cs[m.cls] = (pb.cs[m.cls] || 0) + w;
+                }
                 pa.n++; pb.n++;
-                pa.adj.push({ opp: pb, y: m.y, w: m.w });
-                pb.adj.push({ opp: pa, y: 1 - m.y, w: m.w });
+                pa.adj.push({ opp: pb, y: ya, w });
+                pb.adj.push({ opp: pa, y: 1 - ya, w });
             });
-            const prec = 1 / (PRED_PRIOR_SD * PRED_PRIOR_SD);
-            players.forEach(p => { p.mu = p.ws > 0 ? p.ps / p.ws : 0; p.r = p.mu; });
-            for (let it = 0; it < 80; it++) {
-                let maxStep = 0;
-                players.forEach(p => {
-                    let g = (p.r - p.mu) * prec, h = prec;
-                    p.adj.forEach(e => {
-                        const pw = predSigmoid(p.r - e.opp.r);
-                        g -= e.w * (e.y - pw);
-                        h += e.w * pw * (1 - pw);
+            const off = Object.assign({}, PRED_CLASS_PRIOR);
+            const prec = 1 / (params.sd * params.sd);
+            const setMu = () => players.forEach(p => {
+                let s = 0, w = 0;
+                for (const c in p.cs) { s += p.cs[c] * off[c]; w += p.cs[c]; }
+                p.mu = w > 0 ? s / w : 0;
+            });
+            const sweeps = () => {
+                for (let it = 0; it < 60; it++) {
+                    let maxStep = 0;
+                    players.forEach(p => {
+                        let g = (p.r - p.mu) * prec, h = prec;
+                        p.adj.forEach(e => {
+                            const pw = predSigmoid(p.r - e.opp.r);
+                            g -= e.w * (e.y - pw);
+                            h += e.w * pw * (1 - pw);
+                        });
+                        const step = g / h;
+                        p.r = Math.max(-6, Math.min(6, p.r - step));
+                        p.h = h;
+                        if (Math.abs(step) > maxStep) maxStep = Math.abs(step);
                     });
-                    const step = g / h;
-                    p.r = Math.max(-6, Math.min(6, p.r - step));
-                    p.h = h;
-                    if (Math.abs(step) > maxStep) maxStep = Math.abs(step);
+                    if (maxStep < 1e-5) break;
+                }
+            };
+            setMu();
+            players.forEach(p => { p.r = p.mu; });
+            const rounds = params.offsets ? 4 : 1;
+            for (let round = 0; round < rounds; round++) {
+                sweeps();
+                if (round === rounds - 1) break;
+                // 級ごとの強さの目安を、データから更新する（級をまたいで動いた選手が、級どうしの差の手がかりになる）
+                const num = {}, den = {};
+                players.forEach(p => {
+                    const tw = Object.keys(p.cs).reduce((x, c) => x + p.cs[c], 0);
+                    if (!tw) return;
+                    const a = p.n / (p.n + 4);
+                    for (const c in p.cs) { const sh = p.cs[c] / tw; num[c] = (num[c] || 0) + sh * a * p.r; den[c] = (den[c] || 0) + sh * a; }
                 });
-                if (maxStep < 1e-5) break;
+                Object.keys(PRED_CLASS_PRIOR).forEach(c => { off[c] = (3 * PRED_CLASS_PRIOR[c] + (num[c] || 0)) / (3 + (den[c] || 0)); });
+                setMu();
             }
-            return players;
+            return { players, off };
+        }
+
+        // 学習済みのレーティングで、ある試合の勝敗を予想したときの損失と的中
+        function predEvalFit(fit, test, scale) {
+            const rOf = (k, cls) => { const p = fit.players.get(k); return p ? p.r : (fit.off[cls] !== undefined ? fit.off[cls] : 0); };
+            let loss = 0, correct = 0, counted = 0;
+            test.forEach(m => {
+                const d = scale * (rOf(m.a, m.cls) - rOf(m.b, m.cls));
+                const p = Math.min(0.999, Math.max(0.001, predSigmoid(d)));
+                loss += -(m.y ? Math.log(p) : Math.log(1 - p));
+                if (Math.abs(d) > 1e-9) { counted++; if ((d > 0) === (m.y === 1)) correct++; }
+            });
+            return { loss: loss / test.length, acc: counted ? correct / counted : null, counted };
+        }
+
+        // 過去の試合で「それ以前の記録だけで予想して当たるか」を確かめ、設定を自動で選ぶ（時間順に分けて、未来の試合は学習に使わない）。
+        // 200試合以上あるとき：全体の55%・70%・85%の時点で区切り、2回の「学習→直後の15%を予想」の平均で候補を選ぶ。
+        // 選んだ設定の成績は、選択に使っていない最後の15%で確かめ、その結果を報告する
+        function predTune(matches, nowIdx) {
+            const def = Object.assign({}, PRED_DEFAULT);
+            const n = matches.length;
+            if (n < 100 || n > 20000) return { params: def, report: null, state: 'default' };
+            const sorted = matches.slice().sort((x, y) => x.idx - y.idx);
+            const full = n >= 200;
+            const at = (f) => Math.floor(n * f);
+            const folds = full
+                ? [[sorted.slice(0, at(0.55)), sorted.slice(at(0.55), at(0.70))], [sorted.slice(0, at(0.70)), sorted.slice(at(0.70), at(0.85))]]
+                : [[sorted.slice(0, at(0.70)), sorted.slice(at(0.70))]];
+            if (folds.some(f => f[0].length < 50 || f[1].length < 20)) return { params: def, report: null, state: 'default' };
+            const score = (p) => {
+                let tot = 0;
+                folds.forEach(([tr, va]) => { tot += predEvalFit(predFitRatings(tr, p, va[0].idx), va, p.scale).loss; });
+                return tot / folds.length;
+            };
+            const scored = PRED_CANDIDATES.map(p => ({ p, loss: score(p) }));
+            const defLoss = scored.find(x => x.p === PRED_DEFAULT).loss;
+            const best = scored.reduce((a, b) => b.loss < a.loss ? b : a);
+            // 少し良く見えただけの違いは採用しない（標準の設定を基本にする）
+            const chosen = defLoss - best.loss < (full ? 0.002 : 0.004) ? PRED_DEFAULT : best.p;
+            if (!full) return { params: chosen, report: null, state: 'tuned' };
+            const trAll = sorted.slice(0, at(0.85)), fin = sorted.slice(at(0.85));
+            const evalOn = (p) => predEvalFit(predFitRatings(trAll, p, fin[0].idx), fin, p.scale);
+            const ev = evalOn(chosen), evOld = evalOn(PRED_CANDIDATES[0]);
+            return { params: chosen, state: 'validated', report: { nTest: fin.length, acc: ev.acc, loss: ev.loss, baseLoss: Math.LN2, oldLoss: evOld.loss } };
         }
 
         // 二人の勝率を予測する。recsA・recsB：それぞれの選手の記録／pool：読み込み済みの他の記録（対戦相手など）
@@ -1384,7 +1470,10 @@
             const byId = new Map();
             [].concat(pool || [], recsA, recsB).forEach((r, i) => byId.set(r.id !== undefined ? r.id : 'x' + i, r));
             const matches = predBuildMatches(Array.from(byId.values()), nowKey);
-            const players = predFitRatings(matches);
+            const tuned = opts.tune === false ? { params: Object.assign({}, PRED_DEFAULT), report: null, state: 'default' } : predTune(matches, nowIdx);
+            const params = tuned.params;
+            const fit = predFitRatings(matches, params, nowIdx);
+            const players = fit.players;
             const pa = players.get(kA), pb = players.get(kB);
             if (!pa || !pb) return { ok: false, reason: !pa && !pb ? '二人とも試合の記録がありません' : `${!pa ? nameA : nameB}の試合の記録がありません` };
 
@@ -1395,23 +1484,34 @@
             const wA = h2hList.filter(x => x.yA === 1).length, wB = h2hList.length - wA;
             const h2hAdj = h2hList.length ? 0.5 * Math.log((wA + 0.5) / (wB + 0.5)) * (h2hList.length / (h2hList.length + 4)) : 0;
 
-            const d = pa.r - pb.r + h2hAdj;
-            const vA = 1 / pa.h, vB = 1 / pb.h, v = vA + vB;
+            // 直近の出場級。級が違う二人は大会で当たらず、「同じ級の相手との成績」どうしは比べられない（特にA級は他の級とレベルが大きく違う）
+            const latestClassOf = (recs) => {
+                const dated = recs.filter(r => getEventKey(r) > 0).sort((x, y) => getEventKey(y) - getEventKey(x));
+                return dated.length ? dated[0].playerClass : (recs[0] ? recs[0].playerClass : '');
+            };
+            const clsA = latestClassOf(recsA), clsB = latestClassOf(recsB);
+            const crossClass = !!(clsA && clsB && clsA !== clsB);
+            const involvesA = crossClass && (clsA === 'A級' || clsB === 'A級');
+            const extraVar = !crossClass ? 0 : involvesA ? 0.6 : 0.25;   // 級の目安だけが頼りになる分、予測の幅を広げる
+
+            const s = params.scale;
+            const d = s * (pa.r - pb.r + h2hAdj);
+            const vA = 1 / pa.h, vB = 1 / pb.h, v = s * s * (vA + vB) + extraVar;
             const sd = Math.sqrt(v);
             const pA = predSigmoid(d / Math.sqrt(1 + Math.PI * v / 8));
             const lo = predSigmoid(d - 1.28 * sd), hi = predSigmoid(d + 1.28 * sd);
-            const confidence = sd < 0.5 ? 'high' : sd < 0.8 ? 'mid' : 'low';
+            let confidence = sd < 0.5 ? 'high' : sd < 0.8 ? 'mid' : 'low';
+            if (involvesA) confidence = 'low'; else if (crossClass && confidence === 'high') confidence = 'mid';
 
             const statsOf = (k, recs, p) => {
                 const mine = matches.filter(m => m.a === k || m.b === k).map(m => m.a === k
-                    ? { y: m.y, opp: m.b, margin: m.margin, ageM: m.ageM, key: m.key }
-                    : { y: 1 - m.y, opp: m.a, margin: m.margin, ageM: m.ageM, key: m.key });
+                    ? { y: m.y, opp: m.b, margin: m.margin, ageM: Math.max(0, nowIdx - m.idx), key: m.key }
+                    : { y: 1 - m.y, opp: m.a, margin: m.margin, ageM: Math.max(0, nowIdx - m.idx), key: m.key });
                 const n = mine.length, wins = mine.filter(x => x.y === 1).length;
                 const last = mine.filter(x => x.key > 0 && x.ageM <= 12);
                 const signed = mine.filter(x => x.margin).map(x => x.y === 1 ? x.margin : -x.margin);
                 const oppR = mine.map(x => players.get(x.opp)).filter(Boolean);
                 const informative = oppR.filter(o => o.n >= 3).length;
-                const dated = recs.filter(r => getEventKey(r) > 0).sort((x, y) => getEventKey(y) - getEventKey(x));
                 const places = recs.map(r => placeOf(r)).filter(x => x !== null);
                 const lvls = recs.map(r => CLASS_LEVEL[r.playerClass] || 0);
                 return {
@@ -1420,7 +1520,7 @@
                     avgMargin: signed.length >= 3 ? rMean(signed) : null,
                     avgOppRating: oppR.length ? predElo(rMean(oppR.map(o => o.r))) : null,
                     oppCoverage: mine.length ? informative / mine.length : 0,
-                    latestClass: dated.length ? dated[0].playerClass : (recs[0] ? recs[0].playerClass : ''),
+                    latestClass: latestClassOf(recs),
                     topClass: Object.keys(CLASS_LEVEL).find(c => CLASS_LEVEL[c] === Math.max(0, ...lvls)) || '',
                     entries: recs.length, titles: places.filter(x => x === 1).length, podiums: places.filter(x => x <= 3).length,
                     multiSociety: new Set(recs.map(r => normForSearch(r.society)).filter(Boolean)).size > 1
@@ -1435,26 +1535,38 @@
                 ? `対戦相手の強さを考慮した実力指標（レーティング）は、${nameA} ${A.rating}、${nameB} ${B.rating} でほぼ互角です。`
                 : `対戦相手の強さを考慮した実力指標（レーティング）は、${nameA} ${A.rating}、${nameB} ${B.rating} で、${diffR > 0 ? nameA : nameB}が${Math.abs(diffR)}ポイント上です。`);
             if (A.latestClass && B.latestClass) {
-                reasons.push(A.latestClass === B.latestClass
-                    ? `直近の出場級は、どちらも${A.latestClass}です。`
-                    : `直近の出場級は、${nameA}が${A.latestClass}、${nameB}が${B.latestClass}です。級が違う二人は大会では当たらないため、級の目安（上の級ほど強い）を使った推定になります。`);
+                if (!crossClass) {
+                    reasons.push(`直近の出場級は、どちらも${A.latestClass}です。`);
+                } else if (involvesA) {
+                    reasons.push(`直近の出場級は、${nameA}が${A.latestClass}、${nameB}が${B.latestClass}です。A級は他の級とレベルの差が大きく、二人は大会で当たらないため、勝率や枚数差は「それぞれの級の相手との成績」であって、そのまま比べられません。級の違いを重く見た推定です。`);
+                } else {
+                    reasons.push(`直近の出場級は、${nameA}が${A.latestClass}、${nameB}が${B.latestClass}です。二人は大会で当たらないため、勝率や枚数差はそのまま比べられません。級の違い（上の級ほど強い）を使った推定です。`);
+                }
             }
             if (h2hList.length) {
                 reasons.push(`直接対決は${nameA}の${wA}勝${wB}敗（${h2hList.length}試合）です。${h2hList.length < 3 ? '試合数が少ないため、上乗せはわずかです。' : '勝敗の偏りを、小さく上乗せしています。'}`);
             } else {
                 reasons.push('二人の直接対決の記録はありません（共通の相手との成績などから推定しています）。');
             }
-            if (A.n12 >= 3 && B.n12 >= 3) {
-                reasons.push(`直近1年の勝率は、${nameA} ${Math.round(A.rate12 * 100)}%（${A.n12}試合）、${nameB} ${Math.round(B.rate12 * 100)}%（${B.n12}試合）です。`);
-            } else if (A.n12 < 3 || B.n12 < 3) {
-                reasons.push('直近1年の試合が少ない選手がいるため、古い試合の成績も使っています（新しい試合ほど重く見ています）。');
+            if (!crossClass) {
+                if (A.n12 >= 3 && B.n12 >= 3) {
+                    reasons.push(`直近1年の勝率は、${nameA} ${Math.round(A.rate12 * 100)}%（${A.n12}試合）、${nameB} ${Math.round(B.rate12 * 100)}%（${B.n12}試合）です。`);
+                } else if (A.n12 < 3 || B.n12 < 3) {
+                    reasons.push('直近1年の試合が少ない選手がいるため、古い試合の成績も使っています（新しい試合ほど重く見ています）。');
+                }
+                if (A.avgMargin !== null && B.avgMargin !== null) {
+                    reasons.push(`1試合あたりの平均枚数差（勝ちを＋、負けを－）は、${nameA} ${A.avgMargin >= 0 ? '+' : ''}${A.avgMargin.toFixed(1)}枚、${nameB} ${B.avgMargin >= 0 ? '+' : ''}${B.avgMargin.toFixed(1)}枚です。`);
+                }
             }
-            if (A.avgMargin !== null && B.avgMargin !== null) {
-                reasons.push(`1試合あたりの平均枚数差（勝ちを＋、負けを－）は、${nameA} ${A.avgMargin >= 0 ? '+' : ''}${A.avgMargin.toFixed(1)}枚、${nameB} ${B.avgMargin >= 0 ? '+' : ''}${B.avgMargin.toFixed(1)}枚です。`);
+            // 級をまたいだ選手の成績から学習した、級どうしの差（意味のある変化があったときだけ）
+            let learnedClass = '';
+            if (params.offsets) {
+                const diffs = Object.keys(PRED_CLASS_PRIOR).filter(c => Math.abs(fit.off[c] - PRED_CLASS_PRIOR[c]) >= 0.25);
+                if (diffs.length) learnedClass = diffs.map(c => `${c}${fit.off[c] > PRED_CLASS_PRIOR[c] ? 'はやや強め' : 'はやや弱め'}`).join('・');
             }
             return {
-                ok: true, nameA, nameB, pA, lo, hi, sd, confidence, h2hAdj, h2h: { wA, wB, list: h2hList }, A, B,
-                reasons, totalMatches: matches.length
+                ok: true, nameA, nameB, pA, lo, hi, sd, confidence, h2hAdj, crossClass, involvesA, h2h: { wA, wB, list: h2hList }, A, B,
+                reasons, totalMatches: matches.length, params, tuneState: tuned.state, validation: tuned.report, learnedClass
             };
         }
 
@@ -3381,7 +3493,8 @@ async function importFiles(initialFiles) {
         const predStatus = document.getElementById('predStatus');
         const predResult = document.getElementById('predResult');
         let predBusy = false;
-        let predCtx = null;   // { A: { input, cands, chosen, recs, complete }, B: {...}, result, note }
+        let predCtx = null;   // { A: { input, cands, chosen, recs, complete }, B: {...}, result, extra: { opps, added, reads, hop2 } }
+        const PRED_AUTO_OPP = 24;   // 予測のたびに自動で成績を読み込む対戦相手の最大人数（相手の強さが分かるほど、予測の精度が上がる）
 
         const predNameHit = (r, terms) => terms.every(t => normForSearch(r.playerName).includes(t) || normForSearch(r.kana).includes(t));
 
@@ -3438,7 +3551,7 @@ async function importFiles(initialFiles) {
                 predResult.innerHTML = '';
                 predStatus.textContent = '選手を探しています…';
                 const [ra, rb] = await Promise.all([predFetchByTerms(inA, 3), predFetchByTerms(inB, 3)]);
-                predCtx = { A: { input: inA, cands: listPlayers(ra.records), chosen: null }, B: { input: inB, cands: listPlayers(rb.records), chosen: null }, result: null, note: '' };
+                predCtx = { A: { input: inA, cands: listPlayers(ra.records), chosen: null }, B: { input: inB, cands: listPlayers(rb.records), chosen: null }, result: null, extra: { opps: 0, added: 0, reads: 0, hop2: false } };
                 ['A', 'B'].forEach(s => { predCtx[s].chosen = predPick(predCtx[s].cands, predCtx[s].input); });
                 await predContinue();
             });
@@ -3455,7 +3568,19 @@ async function importFiles(initialFiles) {
             const [fa, fb] = await Promise.all([predFetchPlayerAll(ctx.A.chosen), predFetchPlayerAll(ctx.B.chosen)]);
             ctx.A.recs = fa.recs; ctx.A.complete = fa.complete;
             ctx.B.recs = fb.recs; ctx.B.complete = fb.complete;
+            if (isCloudConnected) {
+                const names = predOpponentsToFetch(PRED_AUTO_OPP, false);
+                if (names.length) {
+                    predStatus.textContent = `対戦相手${names.length}人の成績も読み込んでいます（相手の強さが分かるほど、予測の精度が上がります）…`;
+                    await predLoadOpponents(names);
+                }
+            }
             predCompute();
+        }
+        async function predLoadOpponents(names) {
+            const r = await fetchOpponentRecords(names);
+            const ex = predCtx.extra;
+            ex.opps += names.length; ex.added += r.added; ex.reads += r.reads;
         }
 
         function predCompute() {
@@ -3490,13 +3615,21 @@ async function importFiles(initialFiles) {
             });
         }
 
-        // 追加で調べる対戦相手（二人の相手のうち、まだ記録を読み込んでいない人。新しい大会の相手から）
-        function predOpponentsToFetch() {
+        // 追加で調べる対戦相手（まだ記録を読み込んでいない人。新しい大会の相手から）。hop2 なら、二人の対戦相手の、さらに対戦相手
+        function predOpponentsToFetch(max, hop2) {
             const have = new Map();
             recordStore.forEach(r => { const k = normForSearch(r.playerName); have.set(k, (have.get(k) || 0) + 1); });
             const skip = new Set([predCtx.A.chosen.key, predCtx.B.chosen.key]);
+            let sources = [predCtx.A.recs, predCtx.B.recs];
+            if (hop2) {
+                const direct = new Set();
+                sources.forEach(rs => rs.forEach(r => (r.matches || []).forEach(m => { if (isSearchableName(m.opponent)) direct.add(normForSearch(m.opponent)); })));
+                const oppRecs = [];
+                recordStore.forEach(r => { if (direct.has(normForSearch(r.playerName))) oppRecs.push(r); });
+                sources = [oppRecs];
+            }
             const found = new Map();
-            [predCtx.A.recs, predCtx.B.recs].forEach(rs => rs.forEach(r => (r.matches || []).forEach(m => {
+            sources.forEach(rs => rs.forEach(r => (r.matches || []).forEach(m => {
                 if (!isSearchableName(m.opponent)) return;
                 const k = normForSearch(m.opponent);
                 if (!k || skip.has(k) || oppFetched.has(k) || (have.get(k) || 0) >= 2) return;
@@ -3504,7 +3637,7 @@ async function importFiles(initialFiles) {
                 const ek = getEventKey(r);
                 if (!cur || ek > cur.key) found.set(k, { name: m.opponent, key: ek });
             })));
-            return Array.from(found.values()).sort((a, b) => b.key - a.key).slice(0, OPP_FETCH_MAX).map(x => x.name);
+            return Array.from(found.values()).sort((x, y) => y.key - x.key).slice(0, max).map(x => x.name);
         }
 
         function renderPredResult() {
@@ -3541,6 +3674,12 @@ async function importFiles(initialFiles) {
             if (res.confidence === 'low') box.appendChild(el('p', 'text-[11px] text-red-700 mt-1', '試合の記録が少ないため、幅の大きい予測です。参考程度にご覧ください。'));
 
             // 比較表
+            if (res.crossClass) {
+                box.appendChild(el('p', 'text-[12px] text-amber-900 bg-amber-100/70 border border-amber-300 rounded-lg px-2.5 py-1.5 mt-2 leading-relaxed',
+                    res.involvesA
+                        ? '⚠️ 二人の級が違います。A級は他の級とレベルの差が大きく、勝率や枚数差は「それぞれの級の相手との成績」なので、比べても当てになりません。級の違いを重く見た推定です。'
+                        : '⚠️ 二人の級が違います。勝率や枚数差は「それぞれの級の相手との成績」なので、そのまま比べられません。級の違いを使った推定です。'));
+            }
             const pct = (v) => v === null ? '—' : `${Math.round(v * 100)}%`;
             const rowsDef = [
                 ['レーティング（相手の強さを考慮）', s => String(s.rating)],
@@ -3566,6 +3705,7 @@ async function importFiles(initialFiles) {
             });
             tw.appendChild(table);
             box.appendChild(tw);
+            if (res.crossClass) box.appendChild(el('p', 'text-[10px] text-stone-400 mt-1', '※ 級が違う二人では、勝率・直近1年の勝率・平均枚数差・対戦相手の平均レーティングは、それぞれの級での成績です（比較の目安にはなりません）'));
 
             // 判断材料
             const rs = el('div', 'mt-3 space-y-1');
@@ -3590,27 +3730,44 @@ async function importFiles(initialFiles) {
                 box.appendChild(hw);
             }
 
-            // 対戦相手の記録を追加で調べて精度を上げる（読み取りが増えるので、押したときだけ）
-            const lowCov = res.A.oppCoverage < 0.6 || res.B.oppCoverage < 0.6;
-            const names = isCloudConnected && lowCov ? predOpponentsToFetch() : [];
+            // 検証結果（過去の試合を、それ以前の記録だけで予想して当たったか）
+            if (res.tuneState === 'validated' && res.validation) {
+                const v = res.validation;
+                const gain = v.oldLoss - v.loss;
+                box.appendChild(el('p', 'text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-2 leading-relaxed',
+                    `🔬 検証：読み込んだ試合のうち最新の${v.nTest}試合を、それ以前の試合だけから予想したところ、${v.acc === null ? '—' : Math.round(v.acc * 100) + '%'}で勝った側を言い当てました（当てずっぽうなら50%）。${gain > 0.002 ? '級の差や枚数差を使わない単純なモデルより、予想が良くなっています。' : ''}`));
+            } else if (res.tuneState === 'tuned') {
+                box.appendChild(el('p', 'text-[11px] text-stone-500 mt-2', '🔬 検証に使える試合が少なめなので、設定の確認だけ行いました。'));
+            } else {
+                box.appendChild(el('p', 'text-[11px] text-stone-500 mt-2', '🔬 検証に使える試合が少ないため、標準の設定で計算しています。'));
+            }
+
+            // 対戦相手の記録をさらに調べて精度を上げる（読み取りが増えるので、押したときだけ）
+            const needMore = res.A.oppCoverage < 0.85 || res.B.oppCoverage < 0.85;
+            let names = [], hop2 = false;
+            if (isCloudConnected && needMore) {
+                names = predOpponentsToFetch(PRED_AUTO_OPP, false);
+                if (!names.length && !ctx.extra.hop2) { names = predOpponentsToFetch(PRED_AUTO_OPP, true); hop2 = true; }
+            }
             if (names.length) {
                 const fb = el('button', 'mt-3 text-xs font-bold bg-white hover:bg-amber-50 border border-amber-500 text-amber-900 rounded-lg px-3 py-1.5',
-                    `🔎 対戦相手の過去の成績も調べて精度を上げる（相手${names.length}人・読み取りは最大約${names.length * OPP_FETCH_LIMIT}件）`);
+                    `🔎 ${hop2 ? '対戦相手の対戦相手の成績も調べて、さらに' : '残りの対戦相手の成績も調べて'}精度を上げる（相手${names.length}人・読み取りは最大約${names.length * OPP_FETCH_LIMIT}件）`);
                 fb.type = 'button';
                 fb.addEventListener('click', () => predGuard(async () => {
                     predStatus.textContent = '対戦相手の成績を調べています…';
-                    const r = await fetchOpponentRecords(names);
-                    ctx.note = `対戦相手${names.length}人の過去の成績を加えて計算し直しました（追加で${r.added}件の記録・読み取り約${r.reads}件）。`;
+                    await predLoadOpponents(names);
+                    if (hop2) ctx.extra.hop2 = true;
                     predCompute();
                 }));
                 box.appendChild(fb);
             }
 
             const notes = [];
-            if (ctx.note) notes.push(ctx.note);
+            if (ctx.extra.opps) notes.push(`対戦相手${ctx.extra.opps}人の過去の成績も読み込んで計算しています（追加${ctx.extra.added}件の記録・読み取り約${ctx.extra.reads}件）`);
+            if (res.learnedClass) notes.push(`級ごとの強さの目安を、級をまたいで動いた選手の成績から調整しました（${res.learnedClass}）`);
             if (!ctx.A.complete || !ctx.B.complete) notes.push('記録が多いため、取得できた分だけで計算しています');
             if (res.A.multiSociety || res.B.multiSociety) notes.push('所属が複数ある選手がいます（同姓同名の別の人が含まれている可能性があります）');
-            notes.push('勝ち抜き形式の大会記録から「1試合で当たったときの勝率」を推定する統計モデルです（AIは使っていません）。新しい試合・枚数差の大きい試合をやや重く見て、試合が少ないほど50%に近づけています');
+            notes.push('勝ち抜き形式の大会記録から「1試合で当たったときの勝率」を推定する統計モデルです（AIは使っていません）。新しい試合・枚数差の大きい試合をやや重く見て、試合が少ないほど50%に近づけています。設定は、過去の試合を予想して当たるかどうかで自動的に調整しています');
             notes.push('当日の体調・相性・非公認大会やこのデータにない大会の成績は反映できません。目安としてご覧ください');
             box.appendChild(el('p', 'text-[10px] text-stone-400 mt-3 leading-relaxed', '※ ' + notes.join(' ／ ')));
             predResult.appendChild(box);
